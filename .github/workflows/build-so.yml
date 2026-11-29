@@ -181,22 +181,16 @@ jobs:
           git commit -m "ci: 记录失败日志 ${GITHUB_SHA:0:8}" || true
           git push || true
       - name: publish
-        if: always()
+        if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
           cd hachimi_ura_plugin
-          SO=target/aarch64-linux-android/release/libhachimi_ura.so
-          [ -f "$SO" ] || { echo "no so, skip publish"; exit 0; }
           VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
-          if [ "${{ job.status }}" = "success" ]; then
-            TAG="${{ inputs.with_matsuri == 'false' && 'builds-lite' || 'builds' }}"
-          else
-            TAG="builds-debug"
-          fi
+          TAG="${{ inputs.with_matsuri == 'false' && 'builds-lite' || 'builds' }}"
           OUT="libhachimi_ura-${VER}-${GITHUB_SHA:0:8}.so"
-          cp "$SO" "/tmp/$OUT"
+          cp target/aarch64-linux-android/release/libhachimi_ura.so "/tmp/$OUT"
           cd /tmp
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "SO $TAG" --notes "auto"
