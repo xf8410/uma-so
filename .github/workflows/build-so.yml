@@ -88,10 +88,16 @@ jobs:
                    "find_method_entry_exact" "fn mt_offsets" "fn infer_blue_sparks" \
                    "fn unhalve_over_1200" "fn mt_peek_turn_state_fast" \
                    "fn get_filter_data_list_hook" "fn is_usable_training_hook" \
-                   "MT_BEST_WEIGHT" "MT_SUPPRESS_WEIGHT" "fn mt_remap_uma_id"; do
+                   "MT_BEST_WEIGHT" "MT_SUPPRESS_WEIGHT"; do
             c=$(grep -c "$k" src/lib.rs)
             echo "  $k: $c"
             test "$c" -ge 1 || { echo "::error::missing $k"; exit 1; }
+          done
+          echo "--- bridge 侧判据（ci_patch22）---"
+          for k in "fn remap_uma_id" "uma_remap:"; do
+            c=$(grep -c "$k" src/matsuri_bridge.rs)
+            echo "  bridge $k: $c"
+            test "$c" -ge 1 || { echo "::error::missing bridge $k"; exit 1; }
           done
       - name: build
         working-directory: hachimi_ura_plugin
