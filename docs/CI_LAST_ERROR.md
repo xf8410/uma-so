@@ -1,7 +1,7 @@
 # CI 最近一次失败日志
 
-- run: 46239079636
-- sha: 6fea939834f43c7f42571a83c95cb2b760add9c3
+- run: 46239507650
+- sha: b5f8e5daeb6329946515b7ecdb92f4f021a78013
 
 ## 大小
 ```
@@ -14,10 +14,6 @@
 ```
 ## patch 尾部
 ```
-  fn build_matsuri_frame_ex: 1 line(s)
-  fn find_method_entry_exact: 1 line(s)
-  fn read_il2cpp_ref_seq: 1 line(s)
-  fn build_live_story_json: 1 line(s)
   fn decode_choice_branch_values: 1 line(s)
   fn festa_attach_advice_hook_handler: 1 line(s)
   fn festa_fusion_advice_hook_handler: 1 line(s)
@@ -38,7 +34,11 @@ patched src/lib.rs: 1135306 -> 1174706 bytes
   /api/ai/toggle: 3 line(s)
   /api/ai/observe: 3 line(s)
   /debug/findclass: 2 line(s)
-::error::ci_patch22: decide block A (peek_turn) count=0
+patched src/matsuri_bridge.rs: 33330 -> 34921 bytes
+  fn remap_uma_id: 1
+  uma_remap:: 1
+  umaDB.json/: 1
+ci_patch22: all anchors ok
 ```
 ## verify 尾部
 ```
