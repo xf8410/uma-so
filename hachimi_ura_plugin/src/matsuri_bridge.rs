@@ -379,6 +379,7 @@ struct Bridge {
     event_last: String,
     last_elapsed_ms: u64,
     last_error: String,
+    uma_remapped_from: Option<i32>,
     last: Option<TurnDecision>,
 }
 
@@ -553,6 +554,7 @@ pub fn init(uma: u32, cards: &[u32], seed: u64) -> Result<(), String> {
         event_last: String::new(),
         last_elapsed_ms: 0,
         last_error: String::new(),
+        uma_remapped_from: None,
         last: None,
     });
     Ok(())
@@ -630,6 +632,69 @@ fn resolve_chosen_action_index(out: &OnlineTurnOutput) -> Option<usize> {
     }
 }
 
+/// 将帧 JSON 中第一个 `"umaId": N` 重映射为 `new_id`（仅在 `umaDB.json` 缺本局新马娘时兜底）。
+/// 返回 `(原 umaId, 改写后的帧 JSON)`；不触碰游戏内存。
+fn remap_uma_id(frame: &str, new_id: i32) -> Option<(i32, String)> {
+    let key = "\"umaId\":";
+    let pos = frame.find(key)?;
+    let mut start = pos + key.len();
+    let bytes = frame.as_bytes();
+    while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    let rest = &frame[start..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    let orig_id = rest[..end].parse::<i32>().ok()?;
+    if orig_id == new_id {
+        return None;
+    }
+    let mut out = String::with_capacity(frame.len() + 8);
+    out.push_str(&frame[..start]);
+    out.push_str(&new_id.to_string());
+    out.push_str(&frame[start + end..]);
+    Some((orig_id, out))
+}
+
+/// 统一 `handle_frame` 入口（覆盖训练 `decide` / 教诲 `decide_advice` / 事件 `decide_event`）：
+/// 当内嵌 `umaDB.json` 缺少未来新实装马娘时，自动将帧 `umaId` 临时降级至 `100101` 重试一次，
+/// 避免整局（含教诲与事件）退回原版 omakase，同时在 `/api/ai/status` 暴露 `uma_remapped_from`。
+fn handle_frame_with_uma_fallback(
+    bridge: &mut Bridge,
+    frame_json: &str,
+) -> Result<OnlineTurnOutput, String> {
+    match bridge.session.handle_frame(frame_json) {
+        Ok(out) => Ok(out),
+        Err(e) => {
+            let detail = format!("{e:#}");
+            if detail.contains("umaDB.json/") {
+                if let Some((orig_id, retry_frame)) = remap_uma_id(frame_json, 100101) {
+                    if bridge.uma_remapped_from != Some(orig_id) {
+                        bridge.uma_remapped_from = Some(orig_id);
+                        unsafe {
+                            crate::ura_log(
+                                2,
+                                &format!(
+                                    "uma_remap: umaDB.json missing umaId={orig_id}, fallback -> 100101 ({detail})"
+                                ),
+                            );
+                        }
+                    }
+                    return bridge
+                        .session
+                        .handle_frame(&retry_frame)
+                        .map_err(|e2| format!("{e2:#}"));
+                }
+            }
+            Err(detail)
+        }
+    }
+}
+
 /// 教诲附着决策：输入 `source="special", playing_state=51` 的帧，返回 `([5 个有效教诲 ID], search_backed)`
 pub fn decide_advice(frame_json: &str) -> Result<([i32; 5], bool), String> {
     use matsuri_ai::TurnKind;
@@ -638,10 +703,8 @@ pub fn decide_advice(frame_json: &str) -> Result<([i32; 5], bool), String> {
         .as_mut()
         .ok_or_else(|| "bridge_not_initialized".to_string())?;
     let t0 = Instant::now();
-    let out = bridge
-        .session
-        .handle_frame(frame_json)
-        .map_err(|e| format!("handle_frame(advice): {e:#}"))?;
+    let out = handle_frame_with_uma_fallback(bridge, frame_json)
+        .map_err(|e| format!("handle_frame(advice): {e}"))?;
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     if !matches!(out.kind, TurnKind::Decision) {
         return Err(format!(
@@ -678,10 +741,8 @@ pub fn decide_event(frame_json: &str) -> Result<Option<(usize, bool)>, String> {
         .as_mut()
         .ok_or_else(|| "bridge_not_initialized".to_string())?;
     let t0 = Instant::now();
-    let out = bridge
-        .session
-        .handle_frame(frame_json)
-        .map_err(|e| format!("handle_frame(event): {e:#}"))?;
+    let out = handle_frame_with_uma_fallback(bridge, frame_json)
+        .map_err(|e| format!("handle_frame(event): {e}"))?;
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     if !matches!(out.kind, TurnKind::Decision) {
         return Ok(None);
@@ -730,11 +791,10 @@ pub fn decide(frame_json: &str) -> Result<TurnDecision, String> {
         .as_mut()
         .ok_or_else(|| "bridge_not_initialized".to_string())?;
     let t0 = Instant::now();
-    let out = match bridge.session.handle_frame(frame_json) {
+    let out = match handle_frame_with_uma_fallback(bridge, frame_json) {
         Ok(out) => out,
-        Err(e) => {
+        Err(detail) => {
             bridge.failed += 1;
-            let detail = format!("{e:#}");
             bridge.last_error = detail.clone();
             return Err(format!("handle_frame: {detail}"));
         }
@@ -944,14 +1004,19 @@ pub fn status_json() -> String {
             let init_exp_s = opt_f64_json(b.last.as_ref().and_then(|d| d.initial_expected));
             let turn_luck_s = opt_f64_json(b.last.as_ref().and_then(|d| d.turn_luck));
             let total_luck_s = opt_f64_json(b.last.as_ref().and_then(|d| d.total_luck));
+            let uma_remap_s = b
+                .uma_remapped_from
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "null".to_string());
             format!(
-                r#"{{"ok":true,"ready":true,"enabled":{},"observe_only":{},"data_root":"{}","data_init":"{}","trainer":"{}","deck_profile":"{}","blue_sparks":[{},{},{},{},{}],"search_n":{},"group_size":{},"threads":{},"wait_ms":{},"advice_search":{},"event_search":{},"distilled":{},"last_elapsed_ms":{},"decided":{},"skipped":{},"failed":{},"advice_decided":{},"advice_last":"{}","fusion_applied":{},"fusion_last":"{}","event_decided":{},"event_last":"{}","last_turn":{},"last_chosen":{},"last_tag":{},"last_kind":"{}","last_desc":"{}","last_note":"{}","search_backed":{},"candidate_n":{},"expected_score":{},"display_score":{},"expected_rank":"{}","expected_stdev":{},"initial_expected":{},"turn_luck":{},"total_luck":{},"actions":[{}],"last_error":"{}"}}"#,
+                r#"{{"ok":true,"ready":true,"enabled":{},"observe_only":{},"data_root":"{}","data_init":"{}","trainer":"{}","deck_profile":"{}","uma_remapped_from":{},"blue_sparks":[{},{},{},{},{}],"search_n":{},"group_size":{},"threads":{},"wait_ms":{},"advice_search":{},"event_search":{},"distilled":{},"last_elapsed_ms":{},"decided":{},"skipped":{},"failed":{},"advice_decided":{},"advice_last":"{}","fusion_applied":{},"fusion_last":"{}","event_decided":{},"event_last":"{}","last_turn":{},"last_chosen":{},"last_tag":{},"last_kind":"{}","last_desc":"{}","last_note":"{}","search_backed":{},"candidate_n":{},"expected_score":{},"display_score":{},"expected_rank":"{}","expected_stdev":{},"initial_expected":{},"turn_luck":{},"total_luck":{},"actions":[{}],"last_error":"{}"}}"#,
                 is_enabled(),
                 is_observe_only(),
                 json_escape(DATA_ROOT),
                 json_escape(&data_init),
                 trainer_kind,
                 json_escape(deck_profile),
+                uma_remap_s,
                 blue[0],
                 blue[1],
                 blue[2],
