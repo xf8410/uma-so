@@ -63,7 +63,8 @@ jobs:
           for p in ci_patch.py ci_patch2.py ci_patch3.py ci_patch4.py ci_patch5.py \
                    ci_patch6.py ci_patch7.py ci_patch8.py ci_patch9.py ci_patch10.py \
                    ci_patch11.py ci_patch12.py ci_patch13.py ci_patch14.py ci_patch15.py \
-                   ci_patch16.py ci_patch17.py ci_patch18.py ci_patch19.py ci_patch20.py; do
+                   ci_patch16.py ci_patch17.py ci_patch18.py ci_patch19.py ci_patch20.py \
+                   ci_patch22.py; do
             echo "--- $p"
             python3 "$p" 2>&1 | tee -a /tmp/patch.log
             test "${PIPESTATUS[0]}" -eq 0 || { echo "::error::patch failed: $p"; exit 1; }
@@ -87,7 +88,7 @@ jobs:
                    "find_method_entry_exact" "fn mt_offsets" "fn infer_blue_sparks" \
                    "fn unhalve_over_1200" "fn mt_peek_turn_state_fast" \
                    "fn get_filter_data_list_hook" "fn is_usable_training_hook" \
-                   "MT_BEST_WEIGHT" "MT_SUPPRESS_WEIGHT"; do
+                   "MT_BEST_WEIGHT" "MT_SUPPRESS_WEIGHT" "fn mt_remap_uma_id"; do
             c=$(grep -c "$k" src/lib.rs)
             echo "  $k: $c"
             test "$c" -ge 1 || { echo "::error::missing $k"; exit 1; }
@@ -128,7 +129,8 @@ jobs:
                    dataset_missing chara_class_mismatch sigsegv_recovered_in_worker \
                    il2cpp_thread_attach Android/data/jp.co.cygames.umamusume/files/uma_so/matsuri_data \
                    30323 festa_dataset_live stale_skips matsuri-rayon \
-                   get_filter_data_list is_usable_training blue_sparks stale_recomputes; do
+                   get_filter_data_list is_usable_training blue_sparks stale_recomputes \
+                   "uma_remap:" "umaDB.json/"; do
             grep -aq "$k" "$SO" || { echo "::error::决策链/门禁被裁: $k"; exit 1; }
             echo "ok: $k"
           done
