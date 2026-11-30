@@ -15,7 +15,7 @@
 
 use core::cell::UnsafeCell;
 use std::os::raw::{c_int, c_void};
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -380,8 +380,7 @@ pub fn install(log_path: &str, on_fatal: fn(i32, i32)) -> bool {
     let mut segv: libc::sigaction = unsafe { core::mem::zeroed() };
     let mut bus: libc::sigaction = unsafe { core::mem::zeroed() };
 
-    let handler = on_fatal as extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void);
-    let h: libc::sighandler_t = handler as usize;
+    let h: libc::sighandler_t = on_fatal as usize;
 
     if !install_one(libc::SIGSEGV, h, &mut segv) {
         return false;
