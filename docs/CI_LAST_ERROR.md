@@ -1,16 +1,67 @@
 # CI 最近一次失败日志
 
-- run: 46452987977
-- sha: 2fab7ac8b73e69897970774a308efb93194b2fa9
+- run: 46454347806
+- sha: cc7ce1ad167f5ed426fbc115776445f25e19fe85
 
 ## 大小
 ```
 ```
 ## cargo error
 ```
+308:error[E0119]: conflicting implementations of trait `Clone` for type `UnityRequestObservation`
+309-    --> src/lib.rs:1152:10
+310-     |
+311-1151 | #[derive(Clone)]
+312-     |          ----- first implementation here
+313-1152 | #[derive(Clone)]
+314-     |          ^^^^^ conflicting implementation for `UnityRequestObservation`
+315-
+316:error[E0609]: no field `body_hex` on type `&UnityRequestObservation`
+317-   --> src/auth_capture.rs:253:54
+318-    |
+319-253 |                 seen[i] = Some((o.id, o.body_size, o.body_hex.clone()));
+320-    |                                                      ^^^^^^^^ unknown field
+321-    |
+322-    = note: available fields are: `id`, `timestamp_ms`, `method`, `path`, `body_size` ... and 2 others
+323-
+324-warning: unnecessary `unsafe` block
+325-   --> src/hook_registry.rs:105:18
+326-    |
+--
+423:error: could not compile `hachimi_ura` (lib) due to 2 previous errors; 15 warnings emitted
 ```
 ## cargo 尾部
 ```
+
+warning: value assigned to `all_events_count` is never read
+     --> src/lib.rs:27711:37
+      |
+27711 |       let mut all_events_count: i32 = 0;
+      |                                       ^ this value is reassigned later and never used
+...
+27750 | /             all_events_count = conn
+27751 | |                 .query_row("SELECT COUNT(*) FROM single_mode_story_data", [], |r| {
+27752 | |                     r.get(0)
+27753 | |                 })
+27754 | |                 .unwrap_or(0);
+      | |_____________________________- `all_events_count` is overwritten here before the previous value is read
+
+warning: unused variable: `ds_class`
+     --> src/lib.rs:28240:9
+      |
+28240 |     let ds_class = get_class_from_object(ds_obj);
+      |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ds_class`
+
+warning: unused variable: `is_literal`
+     --> src/lib.rs:29264:13
+      |
+29264 |         let is_literal = match field_get_flags {
+      |             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_literal`
+
+Some errors have detailed explanations: E0119, E0609.
+For more information about an error, try `rustc --explain E0119`.
+warning: `hachimi_ura` (lib) generated 15 warnings
+error: could not compile `hachimi_ura` (lib) due to 2 previous errors; 15 warnings emitted
 ```
 ## patch 尾部
 ```
@@ -38,7 +89,7 @@ ci_patch32: OK  lib.rs 1228403 -> 1228593 字符（compress/exec_training 原函
 ci_patch33: OK  lib.rs 1228593 -> 1228502 字符（training hook 原函数优先）
 ci_patch34: OK
 ci_patch35: OK  lib.rs 1228645 -> 1229556 字符（/health 加 refactor 观测块）
-::error::ci_patch36: 残留旧写法: body_hex: String
+ci_patch36: OK  lib.rs 1229556 -> 1229991 字符（观测记录改存原始字节，锁外编码）
 ```
 ## verify 尾部
 ```
