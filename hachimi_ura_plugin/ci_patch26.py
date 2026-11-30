@@ -31,12 +31,25 @@ def fail(msg):
 
 
 def chain_next():
-    """依次执行后续补丁（workflow 的硬编码列表不用改）。"""
+    """依次执行后续补丁（workflow 的硬编码列表不用改）。
+
+    注意：每个子补丁都以 sys.exit(main()) 结尾，会抛 SystemExit 打断 runpy。
+    这里必须吃掉成功的 SystemExit（code 0/None）再继续下一个，否则链会在第一个
+    子补丁处断掉——ci_patch28..36 全都不会执行（2026-11-30 实际踩过这个坑）。
+    """
     here = Path(__file__).resolve().parent
+    ci_here = here
     for name in CHAIN:
-        p = here / name
-        if p.exists():
-            runpy.run_path(str(p), run_name="__main__")
+        q = here / name
+        if not q.exists():
+            print("::warning::%s 不存在，跳过" % name)
+            continue
+        try:
+            runpy.run_path(str(q), run_name="__main__")
+        except SystemExit as e:
+            if e.code not in (0, None):
+                raise
+    _ = ci_here
 
 
 def main():
