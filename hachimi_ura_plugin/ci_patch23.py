@@ -26,8 +26,10 @@
    读每个 entity 的 +24/+28/+32，按 TrainingCommandId 归到 5 个训练位，生成 5×5 矩阵快照。
    —— 绝不在 HTTP/后台线程调（2026-11-30 09:59 那次 `invoke_static` 就是这么把进程搞崩的，
    tombstone_18 的 #09–#13 全在 libhachimi_ura.so）。
-2. 应用：`mt_recompute` 里把 build 出来的帧文本交给 `mt_fix_person_dist()`，用快照替换
-   `"personDistribution":[...]` 那一段（纯字符串操作，不改 frame 其它字段）。
+2. 应用：两条入口都套 `mt_fix_person_dist(frame)`
+   · worker：`let decision = match matsuri_bridge::decide(&frame) {`（4 空格，1 处）
+   · HTTP `/api/ai/decide`：`let t0 = ...; match matsuri_bridge::decide(&frame) {`（12 空格）
+   替换的是帧文本里的 `"personDistribution":[...]` 那一段（纯字符串操作，不改其它字段）。
 3. 诊断：前 6 次采集把 `count / 每行填充数 / 矩阵` 打到 ura.log（`partner_dist #N`）。
 
 失败即回退：取不到 Repository / 列表为空 / 解析不出来 → 不改帧，行为与现在一致。
@@ -251,6 +253,14 @@ COLLECT_NEW = r'''    MT_LAST_HIT.store(wb_now_ms(), Relaxed);
 
 DECIDE_OLD = "    let decision = match matsuri_bridge::decide(&frame) {"
 
+// HTTP /api/ai/decide 路由里的调用（12 空格缩进，没有 let decision =）
+DECIDE_HTTP_OLD = """                let t0 = std::time::Instant::now();
+                match matsuri_bridge::decide(&frame) {"""
+
+DECIDE_HTTP_NEW = """                let frame = mt_fix_person_dist(frame);
+                let t0 = std::time::Instant::now();
+                match matsuri_bridge::decide(&frame) {"""
+
 DECIDE_NEW = r'''    let frame = mt_fix_person_dist(frame);
     let decision = match matsuri_bridge::decide(&frame) {'''
 
@@ -277,6 +287,12 @@ def main() -> int:
         return _fail(f"decide() anchor count={cnt}")
     print(f"  decide() anchor: {cnt} 处")
     s = s.replace(DECIDE_OLD, DECIDE_NEW)
+
+    cnt_http = s.count(DECIDE_HTTP_OLD)
+    if cnt_http < 1:
+        return _fail(f"decide() http anchor count={cnt_http}")
+    print(f"  decide() http anchor: {cnt_http} 处")
+    s = s.replace(DECIDE_HTTP_OLD, DECIDE_HTTP_NEW)
 
     open(PATH, "w", encoding="utf-8").write(s)
     print(f"patched {PATH}: {before} -> {len(s)} bytes")
