@@ -99,5 +99,18 @@ def main() -> int:
     return 0
 
 
+def _chain_26(rc: int) -> int:
+    """ci_patch26（挂载重构收敛层）串在本步之后，保持 workflow 的 patch 列表不变。"""
+    if rc != 0:
+        return rc
+    import os, runpy
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci_patch26.py")
+    if not os.path.exists(p):
+        print("::warning::ci_patch26.py 不存在，跳过")
+        return 0
+    runpy.run_path(p, run_name="__main__")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_chain_26(main()))
