@@ -123,7 +123,7 @@ jobs:
           RC=$?
           echo "cargo exit=$RC log_lines=$(wc -l < /tmp/build.log)"
           if [ $RC -ne 0 ]; then
-            grep -nE "^error|error\[E" /tmp/build.log | head -40
+            grep -nE -A 10 "^error" /tmp/build.log | head -80
             exit 1
           fi
           SO=target/aarch64-linux-android/release/libhachimi_ura.so
@@ -173,7 +173,7 @@ jobs:
             echo; echo "- run: ${{ github.run_id }}"; echo "- sha: ${{ github.sha }}"; echo
             echo '## 大小'; echo '```'; cat /tmp/size.txt 2>/dev/null; echo '```'
             echo '## cargo error'; echo '```'
-            grep -nE "^error|error\[E" /tmp/build.log 2>/dev/null | head -40
+            grep -nE -A 10 "^error" /tmp/build.log 2>/dev/null | head -80
             echo '```'
             echo '## cargo 尾部'; echo '```'; tail -30 /tmp/build.log 2>/dev/null; echo '```'
             echo '## patch 尾部'; echo '```'; tail -25 /tmp/patch.log 2>/dev/null; echo '```'
