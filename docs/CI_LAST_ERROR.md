@@ -1,58 +1,30 @@
 # CI 最近一次失败日志
 
-- run: 46436369619
-- sha: 4700ed076480ca39f28bbf1c3f8ff9d93eea9fb7
+- run: 46437004125
+- sha: c4fc3b9bad66e5165aa80c72c4c3553f46848b27
 
 ## 大小
 ```
 ```
 ## cargo error
 ```
-285:error[E0425]: cannot find type `AtomicUsize` in this scope
-286-   --> src/signal_guard.rs:180:20
-287-    |
-288-180 | static LEGACY_BUF: AtomicUsize = AtomicUsize::new(0);
-289-    |                    ^^^^^^^^^^^ not found in this scope
-290-    |
-291-help: consider importing this type alias
-292-    |
-293- 16 + use std::sync::atomic::AtomicUsize;
-294-    |
-295-
-296:error[E0433]: cannot find type `AtomicUsize` in this scope
-297-   --> src/signal_guard.rs:180:34
-298-    |
-299-180 | static LEGACY_BUF: AtomicUsize = AtomicUsize::new(0);
-300-    |                                  ^^^^^^^^^^^ use of undeclared type `AtomicUsize`
-301-    |
-302-help: consider importing this type alias
-303-    |
-304- 16 + use std::sync::atomic::AtomicUsize;
-305-    |
-306-
+308:error[E0512]: cannot transmute between types of different sizes, or dependently-sized types
+309-  --> src/ffi_guard.rs:59:20
+310-   |
+311-59 |     let typed: F = core::mem::transmute(orig);
+312-   |                    ^^^^^^^^^^^^^^^^^^^^
+313-   |
+314-   = note: source type: `usize` (64 bits)
+315-   = note: target type: `F` (this type does not have a fixed size)
+316-
+317-warning: unnecessary `unsafe` block
+318-   --> src/hook_registry.rs:105:18
 --
-330:error[E0605]: non-primitive cast: `fn(i32, i32)` as `extern "C" fn(i32, *mut siginfo_t, *mut c_void)`
-331-   --> src/signal_guard.rs:383:19
-332-    |
-333-383 |     let handler = on_fatal as extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void);
-334-    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ invalid cast
-335-
-336:error[E0512]: cannot transmute between types of different sizes, or dependently-sized types
-337-  --> src/ffi_guard.rs:59:20
-338-   |
-339-59 |     let typed: F = core::mem::transmute(orig);
-340-   |                    ^^^^^^^^^^^^^^^^^^^^
-341-   |
-342-   = note: source type: `usize` (64 bits)
-343-   = note: target type: `F` (this type does not have a fixed size)
-344-
-345-warning: unnecessary `unsafe` block
-346-   --> src/hook_registry.rs:105:18
---
-557:error: could not compile `hachimi_ura` (lib) due to 4 previous errors; 29 warnings emitted
+528:error: could not compile `hachimi_ura` (lib) due to 1 previous error; 29 warnings emitted
 ```
 ## cargo 尾部
 ```
+      |                    help: remove this `mut`
 
 warning: value assigned to `all_events_count` is never read
      --> src/lib.rs:27548:37
@@ -79,10 +51,9 @@ warning: unused variable: `is_literal`
 29099 |         let is_literal = match field_get_flags {
       |             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_literal`
 
-Some errors have detailed explanations: E0425, E0433, E0512, E0605.
-For more information about an error, try `rustc --explain E0425`.
+For more information about this error, try `rustc --explain E0512`.
 warning: `hachimi_ura` (lib) generated 29 warnings
-error: could not compile `hachimi_ura` (lib) due to 4 previous errors; 29 warnings emitted
+error: could not compile `hachimi_ura` (lib) due to 1 previous error; 29 warnings emitted
 ```
 ## patch 尾部
 ```
