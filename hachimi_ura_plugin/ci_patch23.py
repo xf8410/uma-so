@@ -93,7 +93,8 @@ unsafe fn mt_collect_partners() -> Option<String> {
     if get_method_ptr.is_null() || invoke_ptr.is_null() {
         return None;
     }
-    type FnGet = unsafe extern "C" fn(*mut c_void, *const i8, i32) -> *const c_void;
+    // Android(aarch64) 的 c_char 是 u8，与 CString::as_ptr() 的类型保持一致
+    type FnGet = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> *const c_void;
     type FnInvoke =
         unsafe extern "C" fn(*const c_void, *mut c_void, *mut *mut c_void, *mut *mut c_void) -> *mut c_void;
     let get_method: FnGet = std::mem::transmute(get_method_ptr);
