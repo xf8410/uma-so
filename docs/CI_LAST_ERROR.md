@@ -1,7 +1,7 @@
 # CI 最近一次失败日志
 
-- run: 46340114009
-- sha: f090b9ecffccf6408a15090f792c0d6e81541a22
+- run: 46340738999
+- sha: 23359b56f5268654e9f0d0df611efb5a153180bd
 
 ## 大小
 ```
@@ -9,6 +9,17 @@
 ## cargo error
 ```
 308:error[E0308]: mismatched types
+309-    --> src/lib.rs:7678:30
+310-     |
+311-7678 |     let mi = get_method(cls, name.as_ptr(), 0);
+312-     |              ----------      ^^^^^^^^^^^^^ expected `*const i8`, found `*const u8`
+313-     |              |
+314-     |              arguments to this function are incorrect
+315-     |
+316-     = note: expected raw pointer `*const i8`
+317-                found raw pointer `*const u8`
+318-
+--
 512:error: could not compile `hachimi_ura` (lib) due to 1 previous error; 26 warnings emitted
 ```
 ## cargo 尾部
