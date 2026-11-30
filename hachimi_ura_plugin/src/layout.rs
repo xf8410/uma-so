@@ -6,6 +6,9 @@
 //! 3. 每次读取都带界检查 + 空指针检查 + 对齐检查，越界和"地址碰巧可读"能区分开。
 //! 4. `InlineObscuredIntArray` 是**内联**的两个 i32（key/hidden），首元素不是指针——
 //!    上一版就是把它当指针解引用，导致带状态马娘一读就 SEGV。
+//!
+//! 数据来源：`/debug/dumpclass` 实测，游戏 2.33.2（见 docs/FULL_TECH_GUIDE.md §4.1/§4.2）。
+//! ★ 标记的字段是生产代码每天在用的，偏移可信；未标记的是 dumpclass 输出但未逐项复验。
 
 use std::os::raw::c_void;
 
@@ -66,6 +69,7 @@ pub enum DecodeErr {
     UnknownBuild,
     DuplicateBuild,
     NoSuchField,
+    NoSuchClass,
     KindMismatch,
     Null,
     Misaligned,
@@ -74,17 +78,37 @@ pub enum DecodeErr {
     TooDeep,
 }
 
-pub struct Layout {
-    pub host_build: &'static str,
+/// 一个类的字段表
+pub struct ClassLayout {
+    pub class: &'static str,
     pub fields: &'static [FieldDesc],
 }
 
-impl Layout {
+impl ClassLayout {
     pub fn field(&self, name: &str) -> Result<&FieldDesc, DecodeErr> {
         self.fields
             .iter()
             .find(|f| f.name == name)
             .ok_or(DecodeErr::NoSuchField)
+    }
+}
+
+/// 一个宿主构建版本的全部已知类
+pub struct Layout {
+    pub host_build: &'static str,
+    pub classes: &'static [ClassLayout],
+}
+
+impl Layout {
+    pub fn class(&self, class: &str) -> Result<&ClassLayout, DecodeErr> {
+        self.classes
+            .iter()
+            .find(|c| c.class == class)
+            .ok_or(DecodeErr::NoSuchClass)
+    }
+
+    pub fn field(&self, class: &str, name: &str) -> Result<&FieldDesc, DecodeErr> {
+        self.class(class)?.field(name)
     }
 }
 
@@ -159,8 +183,8 @@ pub fn read_inline_obscured(
 }
 
 /// 按字段名读值（业务侧唯一允许的读取方式）
-pub fn field_i32(buf: &[u8], layout: &Layout, name: &str) -> Result<i32, DecodeErr> {
-    let d = layout.field(name)?;
+pub fn field_i32(buf: &[u8], layout: &Layout, class: &str, name: &str) -> Result<i32, DecodeErr> {
+    let d = layout.field(class, name)?;
     match d.kind {
         FieldKind::I32 => read_i32(buf, d.offset),
         FieldKind::ObscuredInt => read_obscured(buf, d.offset),
@@ -168,8 +192,8 @@ pub fn field_i32(buf: &[u8], layout: &Layout, name: &str) -> Result<i32, DecodeE
     }
 }
 
-pub fn field_ptr(buf: &[u8], layout: &Layout, name: &str) -> Result<*const c_void, DecodeErr> {
-    let d = layout.field(name)?;
+pub fn field_ptr(buf: &[u8], layout: &Layout, class: &str, name: &str) -> Result<*const c_void, DecodeErr> {
+    let d = layout.field(class, name)?;
     if d.kind != FieldKind::Ptr && d.kind != FieldKind::ListPtr && d.kind != FieldKind::Il2cppString
     {
         return Err(DecodeErr::KindMismatch);
@@ -187,6 +211,7 @@ pub const MAX_DEPTH: usize = 8;
 /// 这样在测试里可以用内存桩替换。
 pub fn walk(
     mut cur: usize,
+    class: &str,
     names: &[&str],
     layout: &Layout,
     deref: impl Fn(usize) -> Option<Vec<u8>>,
@@ -196,7 +221,7 @@ pub fn walk(
     }
     for name in names {
         let buf = deref(cur).ok_or(DecodeErr::Null)?;
-        let d = layout.field(name)?;
+        let d = layout.field(class, name)?;
         if d.kind != FieldKind::Ptr {
             return Err(DecodeErr::KindMismatch);
         }
@@ -217,18 +242,64 @@ pub fn walk(
 
 // ---------------------------------------------------------------- 表定义（占位）
 
-/// 示例表：真实接入时按版本实测填 offset，字段名保持稳定，业务代码不用改。
-pub static LAYOUT_DEFAULT: Layout = Layout {
-    host_build: "[HOST_BUILD]",
-    fields: &[
-        // [OFF_XXX] = 该版本实测偏移，来源记录在 docs/LayoutAnchors*.md
-        FieldDesc::new("WorkSingleModeData", 0x10, FieldKind::Ptr),
-        FieldDesc::new("Character", 0x18, FieldKind::Ptr),
-        FieldDesc::new("Turn", 0x20, FieldKind::I32),
-        FieldDesc::new("TotalTurnNum", 0x24, FieldKind::I32),
-        FieldDesc::new("Speed", 0x30, FieldKind::ObscuredInt),
-        FieldDesc::new("Stamina", 0x38, FieldKind::ObscuredInt),
-        FieldDesc::array("CharaEffectIdArray", 0x48, 20),
+/// 游戏 2.33.2 实测字段表（来源：/debug/dumpclass，docs/FULL_TECH_GUIDE.md §4.1/§4.2）
+///
+/// 只登记，不改读取路径：现在 lib.rs 里仍是裸偏移直读，这张表是给"版本切换时对照"
+/// 和"未来迁移到表驱动"用的。值全部来自实测，没有一个是推测出来的。
+pub static LAYOUT_2_33_2: Layout = Layout {
+    host_build: "2.33.2",
+    classes: &[
+        ClassLayout {
+            class: "WorkSingleModeData",
+            fields: &[
+                FieldDesc::new("_totalTurnNum", 68, FieldKind::ObscuredInt),
+                FieldDesc::new("<Character>", 88, FieldKind::Ptr),
+                FieldDesc::new("_scenarioIdList", 184, FieldKind::Ptr),
+                FieldDesc::new("_isStepTurn", 232, FieldKind::ObscuredInt),
+                FieldDesc::new("<IsStepTurnByStory>", 244, FieldKind::ObscuredInt),
+                FieldDesc::new("_fixedTurnCharaSeed", 408, FieldKind::ObscuredInt),
+                FieldDesc::new("_raceHistoryInfoList", 208, FieldKind::ListPtr),
+            ],
+        },
+        ClassLayout {
+            class: "WorkSingleModeCharaData",
+            fields: &[
+                FieldDesc::new("_cardId", 36, FieldKind::ObscuredInt),
+                FieldDesc::new("TalentLevel", 88, FieldKind::ObscuredInt),
+                FieldDesc::new("LimitBreakCount", 108, FieldKind::ObscuredInt),
+                FieldDesc::new("EquipSupportCardArray", 160, FieldKind::Ptr),
+                FieldDesc::new("CharaGrade", 168, FieldKind::ObscuredInt),
+                FieldDesc::new("_hp", 208, FieldKind::ObscuredInt),
+                FieldDesc::new("_maxHp", 228, FieldKind::ObscuredInt),
+                FieldDesc::new("_speed", 248, FieldKind::ObscuredInt),
+                FieldDesc::new("_stamina", 268, FieldKind::ObscuredInt),
+                FieldDesc::new("_power", 288, FieldKind::ObscuredInt),
+                FieldDesc::new("_guts", 308, FieldKind::ObscuredInt),
+                FieldDesc::new("_wiz", 328, FieldKind::ObscuredInt),
+                FieldDesc::new("MaxSpeed", 348, FieldKind::ObscuredInt),
+                FieldDesc::new("MaxStamina", 368, FieldKind::ObscuredInt),
+                FieldDesc::new("MaxPower", 388, FieldKind::ObscuredInt),
+                FieldDesc::new("MaxGuts", 408, FieldKind::ObscuredInt),
+                FieldDesc::new("MaxWiz", 428, FieldKind::ObscuredInt),
+                FieldDesc::new("_scenarioId", 568, FieldKind::ObscuredInt),
+                FieldDesc::new("_acquiredSkillList", 680, FieldKind::ListPtr),
+                FieldDesc::new("_skillTipsList", 696, FieldKind::ListPtr),
+                FieldDesc::new("<SkillPoint>", 704, FieldKind::ObscuredInt),
+                FieldDesc::new("_evaluationList", 1016, FieldKind::ListPtr),
+                FieldDesc::new("_motivation", 1056, FieldKind::ObscuredInt),
+                // 内联 ObscuredInt 数组：容量按 dumpclass 输出的 20 项上限，count 由病种数决定
+                FieldDesc::array("_charaEffectIdArray", 1080, 20),
+                FieldDesc::new("_scenarioProgress", 1116, FieldKind::ObscuredInt),
+            ],
+        },
+        ClassLayout {
+            class: "SupportCardEntry",
+            fields: &[
+                FieldDesc::new("position", 16, FieldKind::ObscuredInt),
+                FieldDesc::new("supportCardId", 36, FieldKind::ObscuredInt),
+                FieldDesc::new("limitBreakCount", 56, FieldKind::ObscuredInt),
+            ],
+        },
     ],
 };
 
@@ -248,13 +319,13 @@ mod tests {
     use super::*;
 
     fn layout() -> &'static Layout {
-        &LAYOUT_DEFAULT
+        &LAYOUT_2_33_2
     }
 
     #[test]
     fn 未知版本必须报错而不是猜偏移() {
         assert_eq!(
-            resolve_layout("9.9.9", &[LAYOUT_DEFAULT]).unwrap_err(),
+            resolve_layout("9.9.9", &[LAYOUT_2_33_2]).unwrap_err(),
             DecodeErr::UnknownBuild
         );
     }
@@ -281,15 +352,37 @@ mod tests {
     #[test]
     fn 链式跳转遇到空指针停止() {
         let buf = vec![0u8; 32]; // WorkSingleModeData -> null
-        let err = walk(0x1000, &["WorkSingleModeData"], layout(), |_| Some(buf.clone()))
+        let err = walk(0x1000, "WorkSingleModeData", &["<Character>"], layout(), |_| Some(buf.clone()))
             .unwrap_err();
         assert_eq!(err, DecodeErr::Null);
     }
 
     #[test]
+    fn 表内字段不重名且偏移不重叠() {
+        use std::collections::BTreeSet;
+        for class in layout().classes {
+            let mut names = BTreeSet::new();
+            let mut offsets = BTreeSet::new();
+            for f in class.fields {
+                assert!(names.insert(f.name), "{} 字段重名: {}", class.class, f.name);
+                assert!(offsets.insert(f.offset), "{} 偏移重复: {} @ {}", class.class, f.name, f.offset);
+            }
+        }
+    }
+
+    #[test]
+    fn 关键字段与实测值一致() {
+        // 这些值是 /debug/dumpclass 实测的，改了就是改了契约，必须显式确认
+        assert_eq!(layout().field("WorkSingleModeData", "_totalTurnNum").unwrap().offset, 68);
+        assert_eq!(layout().field("WorkSingleModeCharaData", "_charaEffectIdArray").unwrap().offset, 1080);
+        assert_eq!(layout().field("WorkSingleModeCharaData", "_speed").unwrap().offset, 248);
+        assert_eq!(layout().field("WorkSingleModeCharaData", "_scenarioId").unwrap().offset, 568);
+    }
+
+    #[test]
     fn 跳数上限生效() {
         let names = ["a"; MAX_DEPTH + 1];
-        let err = walk(1, &names, layout(), |_| Some(vec![0u8; 64])).unwrap_err();
+        let err = walk(1, "WorkSingleModeData", &names, layout(), |_| Some(vec![0u8; 64])).unwrap_err();
         assert_eq!(err, DecodeErr::TooDeep);
     }
 }
