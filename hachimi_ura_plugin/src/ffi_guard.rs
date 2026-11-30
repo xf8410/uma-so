@@ -51,12 +51,17 @@ macro_rules! hook_guard {
     }};
 }
 /// 把散落的 `transmute(trampoline)` 收敛到这一处。
+///
+/// 必须用 `transmute_copy` 而非 `transmute`：泛型参数 F 在单态化前没有固定大小，
+/// `transmute` 会被编译器拒绝（E0512）。大小由 debug 断言兜底——函数指针与 usize
+/// 在 aarch64 / armv7 上都是指针宽度。
 #[inline]
-pub unsafe fn call_orig<F>(orig: usize, f: impl FnOnce(F)) {
+pub unsafe fn call_orig<F: Copy>(orig: usize, f: impl FnOnce(F)) {
     if orig == 0 {
         return;
     }
-    let typed: F = core::mem::transmute(orig);
+    debug_assert_eq!(core::mem::size_of::<F>(), core::mem::size_of::<usize>());
+    let typed: F = core::mem::transmute_copy(&orig);
     f(typed);
 }
 
