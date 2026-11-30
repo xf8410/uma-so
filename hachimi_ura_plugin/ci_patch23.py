@@ -253,7 +253,7 @@ COLLECT_NEW = r'''    MT_LAST_HIT.store(wb_now_ms(), Relaxed);
 
 DECIDE_OLD = "    let decision = match matsuri_bridge::decide(&frame) {"
 
-// HTTP /api/ai/decide 路由里的调用（12 空格缩进，没有 let decision =）
+# HTTP /api/ai/decide 路由里的调用（12 空格缩进，没有 let decision =）
 DECIDE_HTTP_OLD = """                let t0 = std::time::Instant::now();
                 match matsuri_bridge::decide(&frame) {"""
 
