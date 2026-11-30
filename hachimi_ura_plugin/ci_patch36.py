@@ -60,17 +60,29 @@ def main():
              ("write", A_WRITE, N_WRITE, 1), ("item", A_ITEM, N_ITEM, 1),
              ("read", A_READ, N_READ, 1)]
     for name, a, n, want in steps:
-        c = s.count(a)
+        if name == "field":
+            start = s.index(N_STRUCT) + len(N_STRUCT)
+            end = s.find("\n}", start)
+            if end == -1:
+                return fail("找不到 UnityRequestObservation 结构体结尾")
+        else:
+            start, end = 0, len(s)
+        c = s.count(a, start, end)
         if c != want:
             return fail("%s 锚点命中 %d 次（应为 %d）" % (name, c, want))
-        s = s.replace(a, n, 1)
+        pos = s.index(a, start, end)
+        s = s[:pos] + n + s[pos + len(a):]
 
-    for bad in ("x.body_hex", "body_hex: String", "let body_hex = body_bytes"):
-        if bad in s:
-            return fail("残留旧写法: " + bad)
-    for need in ("ci_patch36", "Arc<[u8]>", "body_to_hex(&x.body", "UnityRequestObservation>"):
-        if need not in s:
-            return fail("缺少: " + need)
+    start = s.index(N_STRUCT) + len(N_STRUCT)
+    end = s.index("\n}", start)
+    fields = s[start:end]
+    if "body_hex: String" in fields:
+        return fail("UnityRequestObservation 残留旧字段: body_hex: String")
+    if N_FIELD not in fields:
+        return fail("UnityRequestObservation 缺少原始字节字段: body: std::sync::Arc<[u8]>")
+    for name, block in (("write", N_WRITE), ("item", N_ITEM), ("read", N_READ)):
+        if block not in s:
+            return fail("缺少补丁代码块: " + name)
 
     LIB.write_text(s, encoding="utf-8")
     print("ci_patch36: OK  lib.rs %d -> %d 字符（观测记录改存原始字节，锁外编码）" % (before, len(s)))
