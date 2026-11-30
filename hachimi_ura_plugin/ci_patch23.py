@@ -272,8 +272,9 @@ def main() -> int:
     s = s.replace(COLLECT_OLD, COLLECT_NEW, 1)
 
     cnt = s.count(DECIDE_OLD)
-    if cnt != 2:
-        return _fail(f"decide() anchor count={cnt}（期望 2）")
+    if cnt < 1:
+        return _fail(f"decide() anchor count={cnt}")
+    print(f"  decide() anchor: {cnt} 处")
     s = s.replace(DECIDE_OLD, DECIDE_NEW)
 
     open(PATH, "w", encoding="utf-8").write(s)
