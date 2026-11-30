@@ -38,6 +38,94 @@ impl PendingSend {
     }
 }
 
+// ---------------------------------------------------------------- 有界 FIFO
+//
+// 现状：`static PENDING_REQ_BODY: Mutex<Option<Vec<u8>>>` 是**全局单槽**，
+// 压缩回调与发送回调跑在不同线程上。两个请求并发时，后到的压缩输出盖掉先到的，
+// 发送端就会把 A 的 body 记到 B 的请求上（观测数据错配），而且 `lock().unwrap()`
+// 一旦中毒就 panic 穿过 FFI。
+//
+// 这里换成有界 FIFO：压缩端 push、发送端 pop。宿主这两个回调本身是顺序调用的
+// （同一请求先压缩后发送），FIFO 能保持先后关系；容量上限防止弱网/丢包时无界增长。
+
+pub struct BodyQueue {
+    q: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+    cap: usize,
+    pub pushed: AtomicU64,
+    pub dropped: AtomicU64,
+    pub starved: AtomicU64,
+}
+
+impl BodyQueue {
+    pub const fn new(cap: usize) -> Self {
+        Self {
+            q: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            cap,
+            pushed: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            starved: AtomicU64::new(0),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<Vec<u8>>> {
+        match self.q.lock() {
+            Ok(g) => g,
+            Err(p) => {
+                // 锁中毒不能用 unwrap：会让 panic 穿过 extern "C"
+                p.into_inner()
+            }
+        }
+    }
+
+    pub fn push(&self, body: Vec<u8>) {
+        if self.cap == 0 {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let mut q = self.lock();
+        if q.len() >= self.cap {
+            // 丢最旧的：诊断场景里最近的更有价值
+            q.pop_front();
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        q.push_back(body);
+        self.pushed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn pop(&self) -> Option<Vec<u8>> {
+        let mut q = self.lock();
+        match q.pop_front() {
+            Some(b) => Some(b),
+            None => {
+                self.starved.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn stats_json(&self) -> String {
+        format!(
+            "{{\"depth\":{},\"pushed\":{},\"dropped\":{},\"starved\":{}}}",
+            self.len(),
+            self.pushed.load(Ordering::Relaxed),
+            self.dropped.load(Ordering::Relaxed),
+            self.starved.load(Ordering::Relaxed),
+        )
+    }
+}
+
 // ---------------------------------------------------------------- 路径 B
 
 pub struct Slot {
