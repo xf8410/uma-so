@@ -147,10 +147,51 @@ pub struct HookSpec {
     pub resolve: fn() -> usize,
 }
 
+// ---- 槽位声明（纯数据，不改变安装行为）----
+//
+// 名字对齐 lib.rs 现有的安装点，方便迁移时一一对应：
+//   install_weight_hook / install_selector_hooks / install_training_hook /
+//   install_exec_training_hook / install_failure_rate_hook / install_event_choice_hook
+
+pub static SLOT_GET_BASE_WEIGHT: HookSlot = HookSlot::new("weight", "GetBaseWeight");
+pub static SLOT_SELECT_TRAINING: HookSlot = HookSlot::new("selector", "SelectTraining");
+pub static SLOT_TRAINING: HookSlot = HookSlot::new("training", "Training");
+pub static SLOT_EXEC_TRAINING: HookSlot = HookSlot::new("exec_training", "ExecTraining");
+pub static SLOT_FAILURE_RATE: HookSlot = HookSlot::new("failure_rate", "FailureRate");
+pub static SLOT_EVENT_CHOICE: HookSlot = HookSlot::new("event_choice", "EventChoice");
+
 /// 核心集合：进育成必须工作、且历史事故里证明必须常驻的 6 个。
-pub static CORE_SLOTS: &[&HookSlot] = &[]; // 由 lib.rs 用 register! 填充，见 README
-/// 按需集合：抓包、UI 文本、RNG 探针、过场追踪等，只在端点开关打开时安装。
-pub static LAZY_SLOTS: &[&HookSlot] = &[];
+/// ci_patch13 精简后开机只装这 6 个；栏 9 的事故就是"再多装 8 个"导致的。
+pub static CORE_SLOTS: &[&HookSlot] = &[
+    &SLOT_GET_BASE_WEIGHT,
+    &SLOT_SELECT_TRAINING,
+    &SLOT_TRAINING,
+    &SLOT_EXEC_TRAINING,
+    &SLOT_FAILURE_RATE,
+    &SLOT_EVENT_CHOICE,
+];
+
+// 按需集合：抓包 6 / RNG 探针 2 / UI 文本 2 / 过场追踪 4。
+// 全部只在端点开关打开时安装 —— 开机路径一个都不许碰（故障 #9 的直接教训）。
+pub static SLOT_API_SNIFF_MD5: HookSlot = HookSlot::new("sniff.md5", "MakeMd5");
+pub static SLOT_API_SNIFF_SEND: HookSlot = HookSlot::new("sniff.send", "UnitySend");
+pub static SLOT_API_SNIFF_COMPRESS: HookSlot = HookSlot::new("sniff.compress", "CompressRequest");
+pub static SLOT_API_SNIFF_POST: HookSlot = HookSlot::new("sniff.post", "Post");
+pub static SLOT_RNG_PROBE_A: HookSlot = HookSlot::new("rng.a", "RngA");
+pub static SLOT_RNG_PROBE_B: HookSlot = HookSlot::new("rng.b", "RngB");
+pub static SLOT_UI_TEXT: HookSlot = HookSlot::new("ui.text", "SetText");
+pub static SLOT_CUTIN_TRACE: HookSlot = HookSlot::new("cutin.trace", "CreateModelList");
+
+pub static LAZY_SLOTS: &[&HookSlot] = &[
+    &SLOT_API_SNIFF_MD5,
+    &SLOT_API_SNIFF_SEND,
+    &SLOT_API_SNIFF_COMPRESS,
+    &SLOT_API_SNIFF_POST,
+    &SLOT_RNG_PROBE_A,
+    &SLOT_RNG_PROBE_B,
+    &SLOT_UI_TEXT,
+    &SLOT_CUTIN_TRACE,
+];
 
 /// 安装上限：超过即拒绝，防止再把拦截器的 4KB trampoline 页撑满。
 pub const MAX_HOOKS: usize = 12;
