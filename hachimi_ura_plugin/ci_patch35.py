@@ -42,7 +42,14 @@ def main():
         return fail("/health 构造锚点命中 %d 次" % s.count(A))
     s = s.replace(A, N, 1)
 
-    for need in ("ci_patch35", "\"refactor\":{", "hook_page_violations", "body_queue"):
+    # 校验 Rust 源码中的字段，保留引号前的反斜杠。
+    for need in (
+        "ci_patch35",
+        r'],\"refactor\":{',
+        r'\"hooks_installed\":{}',
+        r'\"hook_page_violations\":{}',
+        r'\"body_queue\":{}',
+    ):
         if need not in s:
             return fail("缺少: " + need)
 
