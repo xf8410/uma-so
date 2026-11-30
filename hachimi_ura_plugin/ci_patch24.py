@@ -12,7 +12,7 @@
 
 「训练员权重 / 卡组档 / 融合预设 / GA 冠军参数」全在这两个内嵌文件里，改一次就要
 重编 so + UmaPatcher 重打包 APK。而引擎的 `MatsuriConfig::parse(base, overlay: Option<&str>)`
-本来就支持深合并覆盖层，bridge 只是没把 overlay 传进去。
+（`matsuri-core/src/config.rs:237` 实测签名）本来就支持深合并覆盖层，bridge 只是没传。
 
 ## 做法
 
@@ -25,7 +25,7 @@ bridge（src/matsuri_bridge.rs）：
 
 lib（src/lib.rs）：
   5. 新增 `MT_CFG_DIGEST: AtomicU64`
-  6. `need_init` 增加一条：`digest != 0 && digest != MT_CFG_DIGEST`
+  6. `need_init` 增加一条：`digest != 0 && digest != MT_CFG_DIGEST.load(Acquire)`
   7. `matsuri_bridge::init(...)` 成功后把当前 digest 存进去（失败不存 → 下回合重试）
 
 效果：换权重 = 把 `matsuri_config.toml` / `distilled.toml` 推到
@@ -108,7 +108,8 @@ NEED_OLD = '''    let need_init = !matsuri_bridge::ready()
 
 NEED_NEW = '''    // ★ ci_patch24：overlay 配置（matsuri_config.toml / distilled.toml）换过也要重建
     let cfg_digest = matsuri_bridge::config_digest();
-    let cfg_changed = cfg_digest != 0 && cfg_digest != MT_CFG_DIGEST.load(Release);
+    let cfg_changed =
+        cfg_digest != 0 && cfg_digest != MT_CFG_DIGEST.load(std::sync::atomic::Ordering::Acquire);
     let need_init = !matsuri_bridge::ready()
         || cfg_changed
         || MT_ID_KEY
@@ -131,7 +132,7 @@ STORE_NEW = '''    if need_init {
                     *g = key;
                 }
                 // ★ ci_patch24：重建成功后记住这次的配置指纹（失败不记 → 下回合重试）
-                MT_CFG_DIGEST.store(matsuri_bridge::config_digest(), Release);
+                MT_CFG_DIGEST.store(matsuri_bridge::config_digest(), std::sync::atomic::Ordering::Release);
             }'''
 
 
