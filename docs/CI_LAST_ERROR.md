@@ -1,7 +1,7 @@
 # CI 最近一次失败日志
 
-- run: 46450424179
-- sha: f66a7a1c35297670a13c8643f00bca84e1b457e7
+- run: 46451510978
+- sha: a47804fae0ca0fb255be7eb16c5a31add997bcf8
 
 ## 大小
 ```
@@ -14,7 +14,6 @@
 ```
 ## patch 尾部
 ```
-patched src/matsuri_bridge.rs: 35851 -> 37260 bytes
   need_init blocks: 1
   init-ok blocks: 1
 patched src/lib.rs: 1223298 -> 1223889 bytes
@@ -38,7 +37,8 @@ ci_patch30: OK  lib.rs 1227976 -> 1228185 字符（事件 hook 改为原函数�
 ci_patch31: OK  lib.rs 1228185 -> 1228403 字符（makemd5 / failure_rate 原函数优先）
 ci_patch32: OK  lib.rs 1228403 -> 1228593 字符（compress/exec_training 原函数优先）
 ci_patch33: OK  lib.rs 1228593 -> 1228502 字符（training hook 原函数优先）
-::error::ci_patch34: 初始推送锚点命中 0 次
+ci_patch34: OK
+::error::ci_patch35: 缺少: "refactor":{
 ```
 ## verify 尾部
 ```
