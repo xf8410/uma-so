@@ -22,7 +22,7 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parent / "src" / "lib.rs"
 MODS = ["signal_guard", "ffi_guard", "inflight", "hook_registry", "layout"]
 ANCHOR = "mod ui_rename;\n"
-CHAIN = ("ci_patch27.py", "ci_patch28.py", "ci_patch29.py", "ci_patch30.py", "ci_patch31.py")
+CHAIN = ("ci_patch27.py", "ci_patch28.py", "ci_patch29.py", "ci_patch30.py", "ci_patch31.py", "ci_patch32.py")
 
 
 def fail(msg):
