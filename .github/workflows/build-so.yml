@@ -73,7 +73,7 @@ jobs:
                    ci_patch6.py ci_patch7.py ci_patch8.py ci_patch9.py ci_patch10.py \
                    ci_patch11.py ci_patch12.py ci_patch13.py ci_patch14.py ci_patch15.py \
                    ci_patch16.py ci_patch17.py ci_patch18.py ci_patch19.py ci_patch20.py \
-                   ci_patch21.py ci_patch23.py ci_patch24.py; do
+                   ci_patch21.py ci_patch23.py ci_patch24.py ci_patch25.py; do
             echo "--- $p"
             python3 "$p" 2>&1 | tee -a /tmp/patch.log
             test "${PIPESTATUS[0]}" -eq 0 || { echo "::error::patch failed: $p"; exit 1; }
@@ -108,6 +108,7 @@ jobs:
           done
           echo "--- bridge 侧判据 ---"
           for k in "fn remap_uma_id" "fn handle_frame_with_uma_fallback" "uma_remapped_from" \
+                   "pub fn cfg_source" "cfg_file_digest" \
                    "pub fn config_digest" "MATSURI_CFG_OVERRIDE"; do
             c=$(grep -c "$k" src/matsuri_bridge.rs)
             echo "  bridge $k: $c"
@@ -149,7 +150,7 @@ jobs:
                    dataset_missing chara_class_mismatch sigsegv_recovered_in_worker \
                    il2cpp_thread_attach Android/data/jp.co.cygames.umamusume/files/uma_so/matsuri_data \
                    30323 107501 100903 102903 110802 festa_dataset_live stale_skips matsuri-rayon \
-                   "partner_dist #" "matsuri_config.toml" "distilled.toml" \
+                   "partner_dist #" "cfg_source" \
                    get_filter_data_list is_usable_training blue_sparks stale_recomputes \
                    "uma_remap:" "umaDB.json/" pref_tier2; do
             grep -aq "$k" "$SO" || { echo "::error::决策链/门禁被裁: $k"; exit 1; }
