@@ -129,10 +129,9 @@ def bump(name):
 def function_edit(text, name, editor):
     sig = (
         r"^(?P<i>[ \t]*)(?:pub(?:\([^)\n]+\))?[ \t]+)?(?:unsafe[ \t]+)?fn[ \t]+"
-        + name + r"\s*\([^{};]*\)[^{};]*\{"
+        + re.escape(name) + r"\s*\([^{};]*\)[^{};]*\{"
     )
     start = unique(text, sig, name)
-    # Restrict the edit to the conventional Rust item closing brace at this indent.
     end = re.search(r"^" + re.escape(start["i"]) + r"\}[ \t]*\r?$",
                     text[start.end():], re.MULTILINE)
     if not end:
@@ -143,16 +142,15 @@ def function_edit(text, name, editor):
 
 
 def worker(body):
-    spawn = unique(body, r"\bspawn\s*\(\s*(?:move\s+)?\|\s*\|\s*(?P<s>\{|loop\s*\{)",
+    peek = unique(body, r"\blet\s*\(\s*cur_turn\s*,\s*cur_epoch\s*\)", "worker peek")
+    before_peek = body[:peek.start()]
+    spawn = unique(before_peek, r"\bspawn\s*\(\s*(?:move\s+)?\|\s*\|\s*(?P<s>\{|loop\s*\{)",
                    "worker spawn closure")
-    peek = unique(body, r"\blet\s*\(\s*cur_turn\s*,\s*cur_epoch\s*\)\s*=\s*unsafe\s*\{"
-                        r"\s*mt_peek_turn_protected\s*\(\s*\)\s*\}\s*;", "worker peek")
-    loop = unique(body[spawn.start():peek.start()], r"\bloop\s*\{", "worker loop before peek")
+    loop = unique(before_peek[spawn.start():], r"\bloop\s*\{", "worker loop before peek")
     loop_pos = spawn.start() + loop.end()
     tick = bump("worker_loop_count")
     start = bump("worker_start_count")
     if spawn["s"].startswith("loop"):
-        # A direct `|| loop { ... }` has no pre-loop statement position.
         tick = (
             "std::thread_local! { static MT_DIAG39_STARTED: std::cell::Cell<bool> = "
             "std::cell::Cell::new(false); }\n"
@@ -190,8 +188,7 @@ def patch_lib(text):
     text = function_edit(text, "mt_start_worker", worker)
     text = function_edit(text, "mt_recompute", recompute)
     unique(text, r"^[ \t]*(?:pub(?:\([^)\n]+\))?\s+)?fn\s+mt_set_err\s*\(", "mt_set_err")
-    # Append at module scope so existing attributes stay attached to their items.
-    return text + marked("\n\n" + rust_module()) + ""
+    return text + marked("\n\n" + rust_module())
 
 
 def patch_bridge(text):
