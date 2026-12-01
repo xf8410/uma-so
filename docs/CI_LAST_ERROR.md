@@ -1,7 +1,7 @@
 # CI 最近一次失败日志
 
-- run: 46562959827
-- sha: 4ff39b9d3754623d907d526188f869241906232e
+- run: 46563574744
+- sha: 124422af71aaf96c0b8dfb49e2ec1e6e6da9769d
 
 ## 大小
 ```
@@ -14,13 +14,13 @@
 ```
 ## patch 尾部
 ```
-::warning::ci_patch37: src/lib.rs:1100: installation is not a standalone statement; skipped
-::warning::ci_patch37: src/lib.rs:1130: installation is not a standalone statement; skipped
-::warning::ci_patch37: src/lib.rs:11078: unexpected format arguments; skipped
-::warning::ci_patch37: src/lib.rs:11126: unexpected format arguments; skipped
-::warning::ci_patch37: src/lib.rs:11156: unexpected format arguments; skipped
-::warning::ci_patch37: src/lib.rs:28629: no immediately paired status statement; skipped
-::warning::ci_patch37: src/lib.rs:28664: no immediately paired status statement; skipped
+patched src/lib.rs: 1223298 -> 1223889 bytes
+  bridge pub fn config_digest: 1
+  bridge MATSURI_CFG_OVERRIDE: 3
+  bridge distilled_overlay: 2
+  lib MT_CFG_DIGEST: 3
+  lib cfg_changed: 2
+ci_patch24: all anchors ok
 ::error::ci_patch39: worker peek: expected 1 match, actual 0
 patched src/matsuri_bridge.rs: 37260 -> 38147 bytes
   pub fn cfg_source: 1
