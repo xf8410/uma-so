@@ -35,7 +35,7 @@ def dump(path: Path, marker: str, lines_after: int, label: str) -> None:
 
 def main() -> int:
     dump(LIB, "fn mt_start_worker", 70, "mt_start_worker")
-    dump(LIB, "unsafe fn mt_recompute", 45, "mt_recompute_head")
+    dump(LIB, "unsafe fn mt_recompute", 170, "mt_recompute_full")
     dump(LIB, "fn mt_read_identity", 12, "mt_read_identity_head")
     dump(BRIDGE, "pub fn status_json", 30, "status_json")
     return 0
