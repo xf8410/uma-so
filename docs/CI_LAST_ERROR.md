@@ -1,7 +1,7 @@
 # CI 最近一次失败日志
 
-- run: 46563574744
-- sha: 124422af71aaf96c0b8dfb49e2ec1e6e6da9769d
+- run: 46564773167
+- sha: b0412f140507696080b6c7ecb1566d50684ec715
 
 ## 大小
 ```
@@ -14,14 +14,6 @@
 ```
 ## patch 尾部
 ```
-patched src/lib.rs: 1223298 -> 1223889 bytes
-  bridge pub fn config_digest: 1
-  bridge MATSURI_CFG_OVERRIDE: 3
-  bridge distilled_overlay: 2
-  lib MT_CFG_DIGEST: 3
-  lib cfg_changed: 2
-ci_patch24: all anchors ok
-::error::ci_patch39: worker peek: expected 1 match, actual 0
 patched src/matsuri_bridge.rs: 37260 -> 38147 bytes
   pub fn cfg_source: 1
   MT_LOADED_DIGEST: 3
@@ -39,6 +31,14 @@ ci_patch33: OK  lib.rs 1228593 -> 1228502 字符（training hook 原函数优先
 ci_patch34: OK
 ci_patch35: OK  lib.rs 1228645 -> 1229556 字符（/health 加 refactor 观测块）
 ci_patch36: OK  lib.rs 1229556 -> 1229974 字符，auth_capture.rs 14441 -> 14479 字符
+::warning::ci_patch39: mt_start_worker [shown signature] matches=1
+::warning::ci_patch39: worker closure [shown text] matches=1
+::warning::ci_patch39: worker loop [shown text] matches=1
+::warning::ci_patch39: idle branch [shown text] matches=1
+::warning::ci_patch39: mt_recompute [shown signature] matches=1
+::warning::ci_patch39: identity gate [uma and cards predicate] matches=0
+::warning::ci_patch39: identity gate [unique identity-related gate] matches=0
+::error::ci_patch39: identity gate: no unambiguous anchor; source left unchanged
 ```
 ## verify 尾部
 ```
