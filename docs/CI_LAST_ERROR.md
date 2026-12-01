@@ -1,7 +1,7 @@
 # CI 最近一次失败日志
 
-- run: 46559210551
-- sha: dac4f19bc938b4388b593599c27a942e5e6be298
+- run: 46559913227
+- sha: 0b2c8729a4d8560baf6b311c329cdf1d92a65d69
 
 ## 大小
 ```
@@ -21,7 +21,7 @@ patched src/lib.rs: 1223298 -> 1223889 bytes
   lib MT_CFG_DIGEST: 3
   lib cfg_changed: 2
 ci_patch24: all anchors ok
-::error::ci_patch37: install_hook_safe 结果分支 原文锚点应恰好出现一次，实际为 0
+::error::ci_patch37: install_hook_safe 函数签名应恰好出现一次，实际为 0
 patched src/matsuri_bridge.rs: 37260 -> 38147 bytes
   pub fn cfg_source: 1
   MT_LOADED_DIGEST: 3
