@@ -4,266 +4,319 @@ import re
 import sys
 from pathlib import Path
 
-
 SRC = Path(__file__).resolve().parent / "src"
-BEGIN = "/* ci_patch39:begin */"
-END = "/* ci_patch39:end */"
-
-COUNTERS = (
-    "worker_start_count",
-    "worker_loop_count",
-    "recompute_enter_count",
-    "recompute_gate_return_count",
-    "init_attempt_count",
-    "init_success_count",
-    "init_failure_count",
-)
-
-DIAG_FORMAT = ',"diag":{}'
-STATUS_TAIL = '"data_init":"{}"}}'
+BEGIN = "// ci_patch39:begin"
+END = "// ci_patch39:end"
+ID = r"[A-Za-z_][A-Za-z_0-9]*"
 
 
-def unique(text, pattern, label):
-    hits = list(re.finditer(pattern, text, re.MULTILINE))
-    if len(hits) != 1:
-        raise ValueError(f"{label}: expected 1 match, actual {len(hits)}")
-    return hits[0]
+def warning(message):
+    print("::warning::ci_patch39: " + escape(message), flush=True)
 
 
-def marked(code):
-    return BEGIN + code + END
+def escape(message):
+    return str(message).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
-def change(text, pattern, label, render):
-    match = unique(text, pattern, label)
-    return text[:match.start()] + render(match) + text[match.end():]
+def choose(label, candidates, required=True):
+    for name, hits in candidates:
+        hits = list(hits)
+        warning(f"{label} [{name}] matches={len(hits)}")
+        if len(hits) == 1:
+            return hits[0]
+    if required:
+        raise ValueError(f"{label}: no unambiguous anchor; source left unchanged")
+    return None
 
 
-def unmark(text, label):
-    pattern = re.escape(BEGIN) + r"(?:(?!" + re.escape(BEGIN) + r").)*?" + re.escape(END)
-    clean = re.sub(pattern, "", text, flags=re.DOTALL)
-    if BEGIN in clean or END in clean:
-        raise ValueError(f"{label}: incomplete patch marker")
-    return clean
-
-
-def rust_module():
-    fields = [f'"{name}":{{}}' for name in COUNTERS]
-    fields += ['"last_uma":{}', '"last_cards_len":{}',
-               '"last_gate_reason":"{}"', '"last_recompute_exit":"{}"']
-    fmt = 'r#"{{' + ",".join(fields) + '}}"#'
-    statics = "\n".join(
-        f"    pub(super) static {name.upper()}: AtomicU64 = AtomicU64::new(0);"
-        for name in COUNTERS
+def mask(source):
+    # Preserve offsets and newlines while excluding Rust comments and literals.
+    out = list(source)
+    token = re.compile(
+        r'//[^\n]*|/\*|(?:br|cr|r)(#{0,255})"|'
+        r'''(?:b|c)?"(?:\\[\s\S]|[^"\\])*"|'''
+        r"""(?:b)?'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'"""
     )
-    loads = "\n".join(f"            {name.upper()}.load(Relaxed)," for name in COUNTERS)
-    return '''mod mt_diag39 {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
+    i = 0
+    while True:
+        m = token.search(source, i)
+        if not m:
+            return "".join(out)
+        end = m.end()
+        if m.group() == "/*":
+            depth = 1
+            for t in re.finditer(r"/\*|\*/", source[end:]):
+                depth += 1 if t.group() == "/*" else -1
+                if depth == 0:
+                    end += t.end()
+                    break
+            else:
+                raise ValueError("unterminated Rust block comment")
+        elif m.group(1) is not None:
+            terminator = '"' + m.group(1)
+            j = source.find(terminator, end)
+            if j < 0:
+                raise ValueError("unterminated raw Rust string")
+            end = j + len(terminator)
+        for j in range(m.start(), end):
+            if out[j] not in "\r\n":
+                out[j] = " "
+        i = end
 
-@STATICS@
-    static LAST_UMA: AtomicI32 = AtomicI32::new(-1);
-    static LAST_CARDS_LEN: AtomicI32 = AtomicI32::new(-1);
-    static LAST_GATE_REASON: Mutex<String> = Mutex::new(String::new());
-    static LAST_RECOMPUTE_EXIT: Mutex<String> = Mutex::new(String::new());
 
-    pub(super) fn bump(counter: &AtomicU64) {
-        counter.fetch_add(1, Relaxed);
+def close(code, start):
+    stack = []
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    for i in range(start, len(code)):
+        c = code[i]
+        if c in pairs:
+            stack.append(pairs[c])
+        elif c in ")]}":
+            if not stack or stack.pop() != c:
+                raise ValueError(f"unbalanced Rust delimiter at offset {i}")
+            if not stack:
+                return i
+    raise ValueError(f"unterminated delimiter at offset {start}")
+
+
+def function(code, name, exact):
+    head = choose(name, [
+        ("shown signature", re.finditer(re.escape(exact), code)),
+        ("function token", re.finditer(r"\bfn\s+" + name + r"\s*\(", code)),
+    ])
+    start = code.index("{", head.end())
+    return start, close(code, start)
+
+
+def anchor(code, label, exact, fallback):
+    return choose(label, [
+        ("shown text", re.finditer(re.escape(exact), code)),
+        ("tokens", re.finditer(fallback, code)),
+    ])
+
+
+def edit(text, changes):
+    limit = len(text)
+    for a, b, value in sorted(changes, reverse=True):
+        if not 0 <= a <= b <= limit:
+            raise ValueError("overlapping patch sites")
+        text = text[:a] + value + text[b:]
+        limit = a
+    return text
+
+
+DIAG = r'''
+// ci_patch39:begin
+mod ci_patch39_diag {
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+
+    pub(super) static STARTED: AtomicU64 = AtomicU64::new(0);
+    pub(super) static LOOPS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static IDLE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ENTER: AtomicU64 = AtomicU64::new(0);
+    pub(super) static GATE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static UMA: AtomicI64 = AtomicI64::new(-1);
+    pub(super) static CARDS: AtomicI64 = AtomicI64::new(-1);
+    pub(super) static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+    pub(super) static OK: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ERR: AtomicU64 = AtomicU64::new(0);
+    pub(super) static EXIT: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn count(v: &AtomicU64) { v.fetch_add(1, Relaxed); }
+    pub(super) fn init_result<T, E>(r: Result<T, E>) -> Result<T, E> {
+        count(if r.is_ok() { &OK } else { &ERR });
+        r
     }
-
-    fn put(slot: &Mutex<String>, value: &'static str) {
-        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-        s.clear();
-        s.push_str(value);
-    }
-
-    fn get(slot: &Mutex<String>) -> String {
-        slot.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    pub(super) fn gate(uma: i32, len: usize, zero: bool) {
-        LAST_UMA.store(uma, Relaxed);
-        LAST_CARDS_LEN.store(len.min(i32::MAX as usize) as i32, Relaxed);
-        put(&LAST_GATE_REASON, match (zero, len != 6) {
-            (true, true) => "both",
-            (true, false) => "uma_zero",
-            (false, _) => "cards_len_not_6",
-        });
-        put(&LAST_RECOMPUTE_EXIT, "identity_not_ready");
-        bump(&RECOMPUTE_GATE_RETURN_COUNT);
-    }
-
-    pub(super) fn init_result(ok: bool) {
-        if ok {
-            bump(&INIT_SUCCESS_COUNT);
-            put(&LAST_RECOMPUTE_EXIT, "init_ok");
-        } else {
-            bump(&INIT_FAILURE_COUNT);
-            put(&LAST_RECOMPUTE_EXIT, "init_err");
-        }
-    }
-
-    pub(super) fn snapshot() -> String {
-        format!(
-            @FORMAT@,
-@LOADS@
-            LAST_UMA.load(Relaxed),
-            LAST_CARDS_LEN.load(Relaxed),
-            get(&LAST_GATE_REASON),
-            get(&LAST_RECOMPUTE_EXIT),
-        )
+    pub(super) fn fields() -> String {
+        let hit = super::MT_LAST_HIT.load(Relaxed);
+        let age: i128 = if hit == 0 { -1 } else {
+            super::wb_now_ms().saturating_sub(hit) as i128
+        };
+        let gate = GATE.load(Relaxed);
+        let reason = if gate == 0 { "not_seen" } else { __GATE_REASON__ };
+        let exit = match EXIT.load(Relaxed) {
+            0 => "not_seen",
+            __EXIT_CASES__
+            _ => "unknown",
+        };
+        format!(concat!(
+            ",\"worker_started\":{},\"worker_loops\":{},\"last_hit_age_ms\":{},",
+            "\"idle_now\":{},\"recompute_enter\":{},\"identity_gate_return\":{},",
+            "\"last_uma\":{},\"last_cards_len\":{},\"last_gate_reason\":\"{}\",",
+            "\"init_attempt\":{},\"init_ok\":{},\"init_err\":{},\"last_exit\":\"{}\""
+        ), STARTED.load(Relaxed), LOOPS.load(Relaxed), age, IDLE.load(Relaxed),
+           ENTER.load(Relaxed), gate, UMA.load(Relaxed), CARDS.load(Relaxed),
+           reason, ATTEMPT.load(Relaxed), OK.load(Relaxed), ERR.load(Relaxed), exit)
     }
 }
-
-pub fn mt_diag_json() -> String {
-    mt_diag39::snapshot()
-}
-
-'''.replace("@STATICS@", statics).replace("@LOADS@", loads).replace("@FORMAT@", fmt)
+// ci_patch39:end
+'''
 
 
-def bump(name):
-    return f"mt_diag39::bump(&mt_diag39::{name.upper()});"
-
-
-def function_edit(text, name, editor):
-    sig = (
-        r"^(?P<i>[ \t]*)(?:pub(?:\([^)\n]+\))?[ \t]+)?(?:unsafe[ \t]+)?fn[ \t]+"
-        + re.escape(name) + r"\s*\([^{};]*\)[^{};]*\{"
-    )
-    start = unique(text, sig, name)
-    end = re.search(r"^" + re.escape(start["i"]) + r"\}[ \t]*\r?$",
-                    text[start.end():], re.MULTILINE)
-    if not end:
-        raise ValueError(f"{name}: closing brace: expected 1 match, actual 0")
-    stop = start.end() + end.start()
-    body = text[start.end():stop]
-    return text[:start.end()] + editor(body) + text[stop:]
-
-
-def worker(body):
-    peek = unique(body, r"\blet\s*\(\s*cur_turn\s*,\s*cur_epoch\s*\)", "worker peek")
-    before_peek = body[:peek.start()]
-    spawn = unique(before_peek, r"\bspawn\s*\(\s*(?:move\s+)?\|\s*\|\s*(?P<s>\{|loop\s*\{)",
-                   "worker spawn closure")
-    loop = unique(before_peek[spawn.start():], r"\bloop\s*\{", "worker loop before peek")
-    loop_pos = spawn.start() + loop.end()
-    tick = bump("worker_loop_count")
-    start = bump("worker_start_count")
-    if spawn["s"].startswith("loop"):
-        tick = (
-            "std::thread_local! { static MT_DIAG39_STARTED: std::cell::Cell<bool> = "
-            "std::cell::Cell::new(false); }\n"
-            "        MT_DIAG39_STARTED.with(|seen| { if !seen.replace(true) { "
-            + start + " } });\n        " + tick
+def gate_parts(code):
+    # Accept only a plain identity predicate with one direct return. Never
+    # evaluate the predicate again, or guess fields absent from the source.
+    found = []
+    for m in re.finditer(r"\bif\s+([^{};]+?)\s*\{", code):
+        cond = m.group(1)
+        body_end = close(code, m.end() - 1)
+        body = code[m.end():body_end]
+        returns = list(re.finditer(r"\breturn\s*;", body))
+        if len(returns) != 1 or "{" in body[:returns[0].start()]:
+            continue
+        names = r"(?:(?:" + ID + r")\s*\.\s*)*"
+        uma = set(re.findall(r"\b(" + names + r"(?:uma|uma_id|chara_id))\b", cond))
+        cards = set(re.findall(
+            r"\b(" + names + r"(?:cards_len|card_count|cards_count|"
+            r"(?:cards|support_cards|card_ids|support_card_ids)\s*\.\s*len\s*\(\s*\)))", cond
+        ))
+        empty = re.findall(
+            r"\b(" + names + r"(?:cards|support_cards|card_ids|support_card_ids))"
+            r"\s*\.\s*is_empty\s*\(\s*\)", cond
         )
-    body = body[:loop_pos] + marked("\n        " + tick + "\n") + body[loop_pos:]
-    if spawn["s"] == "{":
-        body = body[:spawn.end()] + marked("\n        " + start + "\n") + body[spawn.end():]
-    return marked("\n    matsuri_bridge::mt_set_diag_provider(mt_diag_json);\n") + body
+        cards.update(x + ".len()" for x in empty)
+        if len(uma) == len(cards) == 1:
+            found.append((m, m.end() + returns[0].start(), uma.pop(), cards.pop()))
+    return choose("identity gate", [
+        ("uma and cards predicate", found),
+        ("unique identity-related gate", [x for x in found if "identity" in x[0].group()]),
+    ])
 
 
-def recompute(body):
-    gate = (
-        r"\bif\s+identity\.uma\s*==\s*0\s*\|\|\s*identity\.cards\.len\(\)\s*!=\s*6\s*\{"
-        r"\s*MT_STATE\.store\(\s*2\s*,\s*Release\s*\)\s*;"
-        r"\s*mt_set_err\(\s*format!\(\s*\"identity_not_ready\(uma=\{\}, cards=\{:\?\}\)\""
-        r"\s*,\s*identity\.uma\s*,\s*identity\.cards\s*,?\s*\)\s*\)\s*;\s*(?=return\s*;)"
-    )
-    body = change(body, gate, "identity gate return", lambda m: m[0] + marked(
-        "mt_diag39::gate(identity.uma as i32, identity.cards.len(), identity.uma == 0);\n        "
-    ))
-    init = (r"(?P<head>\bif\s+need_init\s*\{\s*match\s+)"
-            r"(?P<call>matsuri_bridge::init\(\s*identity\.uma\s*,\s*&identity\.cards"
-            r"\s*,\s*61444\s*,?\s*\))(?=\s*\{)")
-    body = change(body, init, "need_init match", lambda m: m["head"] + marked(
-        "{\n            " + bump("init_attempt_count") + "\n            let result = "
-    ) + m["call"] + marked(
-        ";\n            mt_diag39::init_result(result.is_ok());\n            result\n        }"
-    ))
-    return marked("\n    " + bump("recompute_enter_count") + "\n") + body
+def init_sites(code):
+    calls = []
+    for m in re.finditer(r"\b(?:crate\s*::\s*)?matsuri_bridge\s*::\s*(" + ID + r")\s*\(", code):
+        if "init" in m.group(1).lower():
+            calls.append((m.start(), close(code, m.end() - 1) + 1, m.group(1)))
+    return choose("bridge initialization in mt_recompute", [
+        ("init call", calls),
+        ("bridge init function name", [c for c in calls if c[2] in
+         {"init", "try_init", "ensure_init", "initialize", "ensure_initialized"}]),
+    ])
 
 
 def patch_lib(text):
-    text = function_edit(text, "mt_start_worker", worker)
-    text = function_edit(text, "mt_recompute", recompute)
-    unique(text, r"^[ \t]*(?:pub(?:\([^)\n]+\))?\s+)?fn\s+mt_set_err\s*\(", "mt_set_err")
-    return text + marked("\n\n" + rust_module())
+    code = mask(text)
+    a, b = function(code, "mt_start_worker", "fn mt_start_worker() {".rstrip(" {"))
+    worker = code[a:b]
+    spawn = anchor(worker, "worker closure", ".spawn(|| {", r"\.\s*spawn\s*\(\s*(?:move\s+)?\|\s*\|\s*\{")
+    loops = anchor(worker[spawn.end():], "worker loop", "loop {", r"\bloop\s*\{")
+    idle = anchor(worker, "idle branch", "if idle {", r"\bif\s+idle\s*\{")
+    d = "crate::ci_patch39_diag::"
+    order = "std::sync::atomic::Ordering::Relaxed"
+    changes = []
+
+    def insert(pos, value):
+        changes.append((pos, pos, value))
+
+    def store(name, value):
+        return f"{d}{name}.store({value}, {order});"
+
+    def count(name):
+        return f"{d}count(&{d}{name});"
+
+    insert(a + spawn.end(), "\n                " + store("STARTED", "1"))
+    insert(a + spawn.end() + loops.end(), "\n                    " + count("LOOPS"))
+    insert(a + idle.start(), store("IDLE", "idle as u64") + "\n                    ")
+
+    a, b = function(code, "mt_recompute",
+                    "unsafe fn mt_recompute(peek_turn: i32, peek_epoch: i32, peek_hash: u64)")
+    rec = code[a + 1:b]
+    base = a + 1
+    insert(base, "\n    " + count("ENTER"))
+    gate, gate_return, uma, cards = gate_parts(rec)
+    insert(base + gate.start(), store("UMA", f"({uma}) as i64") + "\n    "
+           + store("CARDS", f"({cards}) as i64") + "\n    ")
+
+    ia, ib, _ = init_sites(rec)
+    insert(base + ia, "{ " + count("ATTEMPT") + " " + d + "init_result(")
+    insert(base + ib, ") }")
+
+    cases = ['1 => "completed",']
+    for n, m in enumerate(re.finditer(r"\breturn\s*;", rec), 2):
+        pos = m.start()
+        line = text.count("\n", 0, base + pos) + 1
+        start = rec.rfind("{", 0, pos)
+        prefix = rec[max(0, start - 160):pos]
+        label = f"return_lib_rs_{line}"
+        extra = ""
+        if pos == gate_return:
+            label = "identity_gate_return"
+            extra = count("GATE") + " "
+        elif "SIGSEGV_COOLDOWN_UNTIL" in prefix:
+            label = "sigsegv_cooldown"
+        elif 'sigsegv_recovered_in_worker' in text[base + max(0, pos - 650):base + pos] and "MT_ATTEMPTED_AT" in prefix:
+            label = "sigsegv_recovered_in_worker"
+        cases.append(f'{n} => "{label}",')
+        # A block expression also remains valid as an unbraced match arm.
+        changes.append((base + pos, base + m.end(),
+                        "{ " + extra + store("EXIT", str(n)) + " return; };"))
+    # Preserve a possible unit-valued tail expression.
+    insert(base, "\n    {")
+    insert(b, "\n    };\n    " + store("EXIT", "1") + "\n")
+
+    # Only identifier/operator predicates are used as JSON string contents.
+    reason = " ".join(rec[gate.start(1):gate.end(1)].split())
+    if not re.fullmatch(r"[A-Za-z0-9_ .():<>=!&|+\-*/%]+", reason):
+        reason = "identity_gate_return"
+    diag = DIAG.replace("__GATE_REASON__", json.dumps(reason)).replace(
+        "__EXIT_CASES__", "\n            ".join(cases))
+    return edit(text, changes).rstrip("\r\n") + "\n" + diag
 
 
 def patch_bridge(text):
-    defaults = dict.fromkeys(COUNTERS, 0)
-    defaults.update(last_uma=-1, last_cards_len=-1, last_gate_reason="", last_recompute_exit="")
-    fallback = json.dumps(defaults, separators=(",", ":"))
-    helper = '''
-static MT_DIAG39_PROVIDER: std::sync::Mutex<Option<fn() -> String>> =
-    std::sync::Mutex::new(None);
-
-pub fn mt_set_diag_provider(provider: fn() -> String) {
-    *MT_DIAG39_PROVIDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(provider);
-}
-
-fn mt_diag39_status_json() -> String {
-    let provider = *MT_DIAG39_PROVIDER.lock().unwrap_or_else(|e| e.into_inner());
-    match provider {
-        Some(f) => f(),
-        None => r#"@DEFAULT@"#.to_owned(),
-    }
-}
-'''.replace("@DEFAULT@", fallback)
-    pattern = (
-        r'(?P<head>\bNone\s*=>\s*format!\(\s*r#"\{\{"ok":false,"ready":false,'
-        r'"enabled":\{\},"observe_only":\{\},"data_root":"\{\}",)'
-        + re.escape(STATUS_TAIL)
-        + r'(?P<args>"#\s*,\s*is_enabled\(\)\s*,\s*is_observe_only\(\)\s*,'
-          r'\s*json_escape\(DATA_ROOT\)\s*,\s*json_escape\(&data_init\))(?=\s*,?\s*\))'
-    )
-    text = change(text, pattern, "bridge ready:false format", lambda m:
-                  m["head"] + STATUS_TAIL[:-2] + DIAG_FORMAT + "}}" + m["args"]
-                  + marked(", mt_diag39_status_json()"))
-    return text + marked("\n" + helper)
-
-
-def prepare(path, patch, bridge=False):
-    original = path.read_bytes()
-    text = original.decode("utf-8")
-    newline = "\r\n" if "\r\n" in text else "\n"
-    text = text.replace("\r\n", "\n")
-    installed = BEGIN in text or END in text
-    clean = unmark(text, path.name)
-    if installed and bridge:
-        clean = change(clean, re.escape(STATUS_TAIL[:-2] + DIAG_FORMAT + "}}"),
-                       "installed bridge diag format", lambda _: STATUS_TAIL)
-    result = patch(clean)
-    if installed and result != text:
-        raise ValueError(f"{path.name}: partial or modified ci_patch39 installation")
-    return original, result.replace("\n", newline).encode("utf-8")
+    code = mask(text)
+    a, b = function(code, "status_json", "pub fn status_json() -> String")
+    status = code[a:b]
+    match = anchor(status, "status dispatch", "match guard.as_ref() {",
+                   r"\bmatch\s+guard\s*\.\s*as_ref\s*\(\s*\)\s*\{")
+    start = a + match.end()
+    arms = code[start:close(code, start - 1)]
+    arm = anchor(arms, "not-ready status arm", "None => format!(",
+                 r"\bNone\s*=>\s*format\s*!\s*\(")
+    p = start + arm.end() - 1
+    q = close(code, p) + 1
+    fmt = text[p:q]
+    if not re.search(r'"ready"\s*:\s*false', fmt):
+        raise ValueError("status None arm is not the shown ready:false JSON object")
+    return edit(text, [
+        (p - len(re.search(r"format\s*!\s*$", code[:p]).group()), p,
+         "{ /* ci_patch39:begin */\n            let mut json = format!"),
+        (q, q, ';\n            json.pop();\n'
+         '            json.push_str(&crate::ci_patch39_diag::fields());\n'
+         "            json.push('}');\n            json\n        } /* ci_patch39:end */"),
+    ])
 
 
 def main():
     try:
-        entries = []
-        for name, patch, bridge in (("lib.rs", patch_lib, False),
-                                    ("matsuri_bridge.rs", patch_bridge, True)):
-            path = SRC / name
-            old, new = prepare(path, patch, bridge)
-            if old != new:
-                entries.append((path, old, new))
-        written = []
+        paths = [SRC / "lib.rs", SRC / "matsuri_bridge.rs"]
+        original = [p.read_bytes() for p in paths]
+        texts = [s.decode("utf-8") for s in original]
+        marks = [(s.count("ci_patch39:begin"), s.count("ci_patch39:end")) for s in texts]
+        if marks == [(1, 1), (1, 1)]:
+            return 0
+        if any(x != (0, 0) for x in marks):
+            raise ValueError(f"incomplete patch markers: {marks}")
+        updated = []
+        for text, patch in zip(texts, (patch_lib, patch_bridge)):
+            crlf = "\r\n" in text and "\n" not in text.replace("\r\n", "")
+            result = patch(text.replace("\r\n", "\n") if crlf else text)
+            updated.append((result.replace("\n", "\r\n") if crlf else result).encode("utf-8"))
+        if any(p.read_bytes() != s for p, s in zip(paths, original)):
+            raise ValueError("source changed during patch planning")
+        touched = []
         try:
-            for path, old, new in entries:
-                if path.read_bytes() != old:
-                    raise ValueError(f"{path.name}: changed during patch")
-                written.append((path, old))
-                path.write_bytes(new)
-        except Exception:
-            for path, old in reversed(written):
-                path.write_bytes(old)
+            for i, p in enumerate(paths):
+                touched.append(i)
+                p.write_bytes(updated[i])
+        except OSError:
+            for i in reversed(touched):
+                paths[i].write_bytes(original[i])
             raise
-        print("ci_patch39: patched" if entries else "ci_patch39: already applied")
         return 0
     except Exception as exc:
-        print(f"::error::ci_patch39: {exc}", file=sys.stderr)
+        print("::error::ci_patch39: " + escape(exc), file=sys.stderr, flush=True)
         return 1
 
 
