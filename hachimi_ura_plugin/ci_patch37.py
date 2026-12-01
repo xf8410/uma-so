@@ -296,7 +296,7 @@ def main() -> int:
     signature_count = len(
         re.findall(
             r"""unsafe\s+fn\s+install_hook_safe\s*\(\s*
-                &str\s*,\s*
+                name:\s*&str\s*,\s*
                 method_addr:\s*usize\s*,\s*
                 handler_addr:\s*usize\s*,\s*
                 orig_prologue:\s*&mut\s*\[\s*u8\s*;\s*16\s*\]\s*
