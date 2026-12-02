@@ -15,6 +15,7 @@ def once(src, old, new):
 
 # Preserve the generated path constants but remove digest polling of phone files.
 HELPER = '''pub fn config_digest() -> u64 { 0 }
+pub fn cfg_source() -> &'static str { "embedded" }
 fn publish_ai_config(dest: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -48,7 +49,8 @@ def main():
     b = once(b, prev.CONST_NEW, prev.CONST_NEW.split(digest)[0] + HELPER)
     b = once(b, prev.PARSE_NEW, LOAD)
     b = once(b, prev.DIST_NEW, prev.DIST_OLD)
-    b = once(b, '"distilled":{},"last_elapsed_ms":{}', '"distilled":{},"cfg_source":"embedded","cfg_digest":0,"cfg_file_digest":0,"last_elapsed_ms":{}')
+    b = once(b, '"distilled":{},"last_elapsed_ms":{}', '"distilled":{},"cfg_source":"{}","cfg_digest":0,"cfg_file_digest":0,"last_elapsed_ms":{}')
+    b = once(b, 'b.distilled_loaded,\n                b.last_elapsed_ms,', 'b.distilled_loaded,\n                cfg_source(),\n                b.last_elapsed_ms,')
     l = LIB.read_text(encoding='utf-8')
     # Keep the function signatures required by CI/status but compile out file discovery,
     # reload, and lookup. No direct file reads, even when the debug endpoint is polled.
@@ -56,6 +58,7 @@ def main():
         (r'const WB_OVR_PATHS: &\[&str\] = &\[.*?\n\];', 'const WB_OVR_PATHS: &[&str] = &[];'),
         (r'fn wb_override_reload\(\) \{.*?\n\}', 'fn wb_override_reload() {}'),
         (r'fn wb_override_lookup\(arg: i32\) -> Option<i32> \{.*?\n\}', 'fn wb_override_lookup(_arg: i32) -> Option<i32> { None }'),
+        (r'fn wb_override_json\(\) -> String \{.*?\n\}', 'fn wb_override_json() -> String { r#"{"ok":true,"enabled":false,"source":"","candidates":0,"size":0,"applied":0,"entries":[],"reason":"weight_override.txt disabled in embedded-only build"}"#.to_owned() }'),
     ]:
         if len(re.findall(pattern, l, re.S)) != 1:
             raise SystemExit(f'ci_patch25: manual override anchor mismatch: {pattern}')
