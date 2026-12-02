@@ -1,57 +1,70 @@
 #!/usr/bin/env python3
-"""Install the bundled main config; keep distilled and later patches unchanged."""
+"""Compile a single-source AI: phone TOMLs are output copies, never inputs."""
 from pathlib import Path
+import re
 import runpy
-import sys
 import ci_patch24 as prev
 
 BRIDGE = Path('src/matsuri_bridge.rs')
-LOAD = '''    let mut mat_cfg = MatsuriConfig::parse(MATSURI_CFG, None)
-        .map_err(|e| format!("MatsuriConfig: embedded: {e:#}"))?;
-    if let Err(e) = sync_bundled_main_config() {
-        unsafe { crate::ura_log(2, &format!("MatsuriConfig: write {} failed: {e}; using embedded", MATSURI_CFG_OVERRIDE)); }
-    }
-    MT_LOADED_DIGEST.store(config_digest(), std::sync::atomic::Ordering::Relaxed);'''
-HELPER = '''static MT_LOADED_DIGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub fn cfg_source() -> &'static str { "embedded" }
+LIB = Path('src/lib.rs')
 
-// Never use the phone copy as a parser input. Replace differing bytes with no backup.
-fn sync_bundled_main_config() -> std::io::Result<()> {
+def once(src, old, new):
+    if src.count(old) != 1:
+        raise SystemExit(f'ci_patch25: expected unique anchor {old[:72]!r}, got {src.count(old)}')
+    return src.replace(old, new, 1)
+
+# Preserve the generated path constants but remove digest polling of phone files.
+HELPER = '''pub fn config_digest() -> u64 { 0 }
+fn publish_ai_config(dest: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let path = std::path::Path::new(MATSURI_CFG_OVERRIDE);
-    if std::fs::read(path).ok().as_deref() == Some(MATSURI_CFG.as_bytes()) { return Ok(()); }
+    let path = std::path::Path::new(dest);
     let dir = path.parent().expect("absolute config path");
     std::fs::create_dir_all(dir)?;
     let (tmp, mut f) = loop {
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = dir.join(format!(".matsuri_config.{}.{}.tmp", std::process::id(), seq));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(f) => break (p, f),
+        let tmp = dir.join(format!(".ai-config.{}.{}.tmp", std::process::id(), seq));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => break (tmp, f),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     };
-    let result = (|| { f.write_all(MATSURI_CFG.as_bytes())?; f.sync_all()?; drop(f); std::fs::rename(&tmp, path) })();
+    let result = (|| { f.write_all(bytes)?; f.sync_all()?; drop(f); std::fs::rename(&tmp, path) })();
     if result.is_err() { let _ = std::fs::remove_file(&tmp); }
     result
-}
-
-pub fn config_digest() -> u64 {'''
-
+}'''
+LOAD = '''    for (path, bundled) in [(MATSURI_CFG_OVERRIDE, MATSURI_CFG), (DISTILLED_CFG_OVERRIDE, DISTILLED_CFG)] {
+        if let Err(e) = publish_ai_config(path, bundled.as_bytes()) {
+            unsafe { crate::ura_log(2, &format!("AI config export failed at {path}: {e}; still using bundled weights")); }
+        }
+    }
+    let mut mat_cfg = MatsuriConfig::parse(MATSURI_CFG, None)
+        .map_err(|e| format!("MatsuriConfig: embedded: {e:#}"))?;'''
 
 def main():
-    src = BRIDGE.read_text(encoding='utf-8')
-    fmt = '"distilled":{},"last_elapsed_ms":{}'
-    args = '                b.distilled_loaded,\n                b.last_elapsed_ms,'
-    for old, new in [(prev.PARSE_NEW, LOAD), ('pub fn config_digest() -> u64 {', HELPER),
-                     (fmt, '"distilled":{},"cfg_source":"{}","cfg_digest":{},"cfg_file_digest":{},"last_elapsed_ms":{}'),
-                     (args, args.replace('                b.last_elapsed_ms,', '                cfg_source(),\n                MT_LOADED_DIGEST.load(std::sync::atomic::Ordering::Relaxed),\n                config_digest(),\n                b.last_elapsed_ms,'))]:
-        if src.count(old) != 1:
-            sys.exit(f'ci_patch25: expected unique anchor {old[:64]!r}; got {src.count(old)}')
-        src = src.replace(old, new, 1)
-    BRIDGE.write_text(src, encoding='utf-8')
-    print('ci_patch25: bundled main config replaces phone copy; no overlay or backup')
+    b = BRIDGE.read_text(encoding='utf-8')
+    digest = 'pub fn config_digest() -> u64 {'
+    b = once(b, prev.CONST_NEW, prev.CONST_NEW.split(digest)[0] + HELPER)
+    b = once(b, prev.PARSE_NEW, LOAD)
+    b = once(b, prev.DIST_NEW, prev.DIST_OLD)
+    b = once(b, '"distilled":{},"last_elapsed_ms":{}', '"distilled":{},"cfg_source":"embedded","cfg_digest":0,"cfg_file_digest":0,"last_elapsed_ms":{}')
+    l = LIB.read_text(encoding='utf-8')
+    # Keep the function signatures required by CI/status but compile out file discovery,
+    # reload, and lookup. No direct file reads, even when the debug endpoint is polled.
+    for pattern, replacement in [
+        (r'const WB_OVR_PATHS: &\[&str\] = &\[.*?\n\];', 'const WB_OVR_PATHS: &[&str] = &[];'),
+        (r'fn wb_override_reload\(\) \{.*?\n\}', 'fn wb_override_reload() {}'),
+        (r'fn wb_override_lookup\(arg: i32\) -> Option<i32> \{.*?\n\}', 'fn wb_override_lookup(_arg: i32) -> Option<i32> { None }'),
+    ]:
+        if len(re.findall(pattern, l, re.S)) != 1:
+            raise SystemExit(f'ci_patch25: manual override anchor mismatch: {pattern}')
+        l = re.sub(pattern, replacement, l, flags=re.S)
+    for forbidden in ('read_to_string(MATSURI_CFG_OVERRIDE)', 'read_to_string(DISTILLED_CFG_OVERRIDE)', 'cfg_overlay.as_deref()'):
+        if forbidden in b: raise SystemExit(f'phone config reader still present: {forbidden}')
+    BRIDGE.write_text(b, encoding='utf-8')
+    LIB.write_text(l, encoding='utf-8')
+    print('ci_patch25: embedded-only AI; file-based manual weights disabled')
     runpy.run_path(str(Path(__file__).resolve().with_name('ci_patch26.py')), run_name='__main__')
 
 if __name__ == '__main__':
