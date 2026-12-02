@@ -1,72 +1,58 @@
 #!/usr/bin/env python3
-"""Finalize patch24's overlay loader and expose the effective source in status."""
+"""Install the bundled main config; keep distilled and later patches unchanged."""
+from pathlib import Path
+import runpy
 import sys
+import ci_patch24 as prev
 
-PATH_BRIDGE = "src/matsuri_bridge.rs"
-ANCHOR_FN = "pub fn config_digest() -> u64 {"
-FN_NEW = '''static CFG_SOURCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-static MT_LOADED_DIGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+BRIDGE = Path('src/matsuri_bridge.rs')
+LOAD = '''    let mut mat_cfg = MatsuriConfig::parse(MATSURI_CFG, None)
+        .map_err(|e| format!("MatsuriConfig: embedded: {e:#}"))?;
+    if let Err(e) = sync_bundled_main_config() {
+        unsafe { crate::ura_log(2, &format!("MatsuriConfig: write {} failed: {e}; using embedded", MATSURI_CFG_OVERRIDE)); }
+    }
+    MT_LOADED_DIGEST.store(config_digest(), std::sync::atomic::Ordering::Relaxed);'''
+HELPER = '''static MT_LOADED_DIGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn cfg_source() -> &'static str { "embedded" }
 
-pub fn cfg_source() -> &'static str {
-    if CFG_SOURCE.load(std::sync::atomic::Ordering::Relaxed) == 1 { "overlay" } else { "embedded" }
+// Never use the phone copy as a parser input. Replace differing bytes with no backup.
+fn sync_bundled_main_config() -> std::io::Result<()> {
+    use std::io::Write;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::path::Path::new(MATSURI_CFG_OVERRIDE);
+    if std::fs::read(path).ok().as_deref() == Some(MATSURI_CFG.as_bytes()) { return Ok(()); }
+    let dir = path.parent().expect("absolute config path");
+    std::fs::create_dir_all(dir)?;
+    let (tmp, mut f) = loop {
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = dir.join(format!(".matsuri_config.{}.{}.tmp", std::process::id(), seq));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(f) => break (p, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| { f.write_all(MATSURI_CFG.as_bytes())?; f.sync_all()?; drop(f); std::fs::rename(&tmp, path) })();
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
 }
 
 pub fn config_digest() -> u64 {'''
 
-STORE_OLD = '''    let mut mat_cfg = MatsuriConfig::parse(MATSURI_CFG, cfg_overlay.as_deref())
-        .map_err(|e| format!("MatsuriConfig::parse: {e}"))?;'''
 
-STORE_NEW = '''    let (mut mat_cfg, used_overlay) = match MatsuriConfig::parse(MATSURI_CFG, cfg_overlay.as_deref()) {
-        Ok(cfg) => (cfg, cfg_overlay.is_some()),
-        Err(e) if cfg_overlay.is_some() => {
-            unsafe { crate::ura_log(2, &format!("MatsuriConfig: invalid overlay {}: {e:#}; retrying embedded", MATSURI_CFG_OVERRIDE)); }
-            let cfg = MatsuriConfig::parse(MATSURI_CFG, None).map_err(|base|
-                format!("MatsuriConfig: overlay: {e:#}; embedded fallback: {base:#}"))?;
-            (cfg, false)
-        }
-        Err(e) => return Err(format!("MatsuriConfig: embedded: {e:#}")),
-    };
-    CFG_SOURCE.store(u8::from(used_overlay), std::sync::atomic::Ordering::Relaxed);
-    // Fingerprint of inputs evaluated, including a rejected overlay, not proof it was used.
-    MT_LOADED_DIGEST.store(config_digest(), std::sync::atomic::Ordering::Relaxed);'''
+def main():
+    src = BRIDGE.read_text(encoding='utf-8')
+    fmt = '"distilled":{},"last_elapsed_ms":{}'
+    args = '                b.distilled_loaded,\n                b.last_elapsed_ms,'
+    for old, new in [(prev.PARSE_NEW, LOAD), ('pub fn config_digest() -> u64 {', HELPER),
+                     (fmt, '"distilled":{},"cfg_source":"{}","cfg_digest":{},"cfg_file_digest":{},"last_elapsed_ms":{}'),
+                     (args, args.replace('                b.last_elapsed_ms,', '                cfg_source(),\n                MT_LOADED_DIGEST.load(std::sync::atomic::Ordering::Relaxed),\n                config_digest(),\n                b.last_elapsed_ms,'))]:
+        if src.count(old) != 1:
+            sys.exit(f'ci_patch25: expected unique anchor {old[:64]!r}; got {src.count(old)}')
+        src = src.replace(old, new, 1)
+    BRIDGE.write_text(src, encoding='utf-8')
+    print('ci_patch25: bundled main config replaces phone copy; no overlay or backup')
+    runpy.run_path(str(Path(__file__).resolve().with_name('ci_patch26.py')), run_name='__main__')
 
-FMT_OLD = '''"advice_search":{},"event_search":{},"distilled":{},"last_elapsed_ms":{}'''
-FMT_NEW = '''"advice_search":{},"event_search":{},"distilled":{},"cfg_source":"{}","cfg_digest":{},"cfg_file_digest":{},"last_elapsed_ms":{}'''
-ARG_OLD = '''                b.distilled_loaded,
-                b.last_elapsed_ms,'''
-ARG_NEW = '''                b.distilled_loaded,
-                cfg_source(),
-                MT_LOADED_DIGEST.load(std::sync::atomic::Ordering::Relaxed),
-                config_digest(),
-                b.last_elapsed_ms,'''
-
-
-def main() -> int:
-    with open(PATH_BRIDGE, encoding="utf-8") as src:
-        s = src.read()
-    for label, old, new in (("digest", ANCHOR_FN, FN_NEW), ("parse", STORE_OLD, STORE_NEW),
-                            ("status", FMT_OLD, FMT_NEW), ("args", ARG_OLD, ARG_NEW)):
-        if s.count(old) != 1:
-            print(f"::error::ci_patch25: {label} anchor count={s.count(old)}")
-            return 1
-        s = s.replace(old, new, 1)
-    with open(PATH_BRIDGE, "w", encoding="utf-8") as dst:
-        dst.write(s)
-    print("ci_patch25: all anchors ok; overlay fallback enabled")
-    return 0
-
-
-def _chain_26(rc: int) -> int:
-    if rc != 0:
-        return rc
-    import os, runpy
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci_patch26.py")
-    if not os.path.exists(p):
-        print("::warning::ci_patch26.py 不存在，跳过")
-        return 0
-    runpy.run_path(p, run_name="__main__")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(_chain_26(main()))
+if __name__ == '__main__':
+    main()
