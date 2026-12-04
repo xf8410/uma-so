@@ -1,27 +1,40 @@
 //! unified_log —— 一站式自诊断日志（手机端）。
 //!
-//! 目标：**出了任何问题都不用连电脑猜**。所有可能崩的地方都往同一个文件里写：
+//! 目标：**出了任何问题都不用连电脑猜**。所有可能出错的地方都往同一条时间线上写：
 //!
-//! - `panic!` / `unwrap()` 炸了 → panic hook 记下消息 + 位置（`URA_LOG_BT=1` 时加 backtrace）
-//! - SIGSEGV 被 signal_guard 兜住 → worker 周期把 `stats()` 转写进来（信号处理器里不能写文件）
+//! - `panic!` / `unwrap()` 炸了 → panic hook 记消息 + 位置（`URA_LOG_BT=1` 时加 backtrace）
+//! - SIGSEGV 兜底统计 → worker 周期把 `stats()` 转写进来（信号处理器里不能写文件）
 //! - hook 装失败 / 原函数指针为 0 → `warn!` 记账
-//! - 模块挂载与启动环境 → `install()` 时写一份横幅
+//! - 启动环境、线程数、fd 数、RSS → `install()` 写一份横幅
 //! - 业务想知道的状态 → `probe("名字", fn)` 注册，`selfcheck()` 一次全跑
 //!
-//! 设计约束（不是口味问题，是「日志不能把 so 拖崩」的必要条件）：
+//! ## 与既有崩溃处理的配合（重要）
+//!
+//! 仓里 `init_crash_handler()` 已经做了两件事：装 SIGSEGV/SIGBUS 的 sigaction、
+//! 用 `std::panic::set_hook` 把 panic 写进 `crash_sig.log`。
+//!
+//! 所以本模块 **不抢** panic hook，而是「链」上去：
+//!
+//! 1. `install()` 只初始化文件/环/计时，**不碰 hook**，在函数最开头调；
+//! 2. 旧代码 `set_hook` 之后，在函数末尾调 `chain_panic_hook()`：
+//!    `take_hook()` 拿到旧的（写 crash_sig.log 那个），包一层先写我们的时间线，
+//!    再原样调用旧的。两边日志都在，谁也没被吞。
+//!
+//! ## 约束
 //!
 //! 1. 所有写路径都在 `catch_unwind` 里；日志自己的 panic 只加计数，不外溢。
-//! 2. `IN_LOG` 原子开关做重入保护：panic hook 写日志时又 panic 不会递归。
-//! 3. 内存环 + 文件双写；文件写失败只记 `write_errors`，绝不 panic、不阻塞主线程。
-//! 4. 单行截断 1 KiB，换行转字面量 `\n`，保证一行一条、`grep`/`tail` 好用。
-//! 5. 超过 4 MiB 自动轮转成 `diag.1.log`，只留一代。
+//! 2. `IN_LOG` 原子开关做重入保护。
+//! 3. 内存环 + 文件双写；写失败只记 `write_errors`，绝不 panic、不阻塞主线程。
+//! 4. 单行截断 1 KiB，换行转字面量 `\n`，一行一条，`tail` / `grep` 直接能用。
+//! 5. 超过 4 MiB 轮转成 `diag.1.log`，只留一代。
 //!
-//! 读法：
+//! ## 读法
+//!
 //! ```text
-//! adb shell "tail -200 /sdcard/Download/hachimi_ura_logs/diag.log"
-//! curl -s '127.0.0.1:18765/debug/log?n=200'
-//! curl -s 127.0.0.1:18765/debug/selfcheck
+//! adb shell "tail -200 /sdcard/Android/data/jp.co.cygames.umamusume/files/uma_so/diag.log"
 //! ```
+//!
+//! 手机上没有 adb 时，直接去文件管理器看同一路径（uma_so 目录）。
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -36,7 +49,11 @@ const MAX_LINE: usize = 1024;
 const RING_CAP: usize = 2000;
 const ROTATE_BYTES: u64 = 4 * 1024 * 1024;
 
-const DIR_CANDIDATES: [&str; 3] = [
+/// 候选目录，按「手机上能不能直接看到」排序。
+const DIR_CANDIDATES: [&str; 4] = [
+    // 与既有 crash_sig.log 同一目录，权限最稳
+    "/sdcard/Android/data/jp.co.cygames.umamusume/files/uma_so",
+    // 文件管理器能直接点开
     "/sdcard/Download/hachimi_ura_logs",
     "/data/local/tmp/hachimi_ura_logs",
     "",
@@ -67,6 +84,7 @@ static PANICS: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static WRITE_ERRORS: AtomicU64 = AtomicU64::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+static HOOK_CHAINED: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------- 时间
 
@@ -210,7 +228,7 @@ pub fn debug(tag: &str, msg: &str) { emit("DEBUG", tag, msg); }
 
 // ---------------------------------------------------------------- 安装
 
-/// 幂等。返回日志文件路径（写不进去也返回，只是没有文件落地）。
+/// 幂等。只初始化文件/环/计时，**不动 panic hook**（见模块头注释）。返回日志文件路径。
 pub fn install() -> String {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return path();
@@ -220,10 +238,20 @@ pub fn install() -> String {
     let dir = pick_dir();
     let file = open_log(&dir);
     let ring = VecDeque::with_capacity(RING_CAP);
-
     let _ = LOG.set(Mutex::new(Inner { dir: dir.clone(), file, ring, bytes: 0, probes: Vec::new() }));
 
-    // panic hook：先记账，再交给原 hook（不吞默认输出，adb logcat 照样看得见）
+    info("boot", &format!("===== unified_log 启动 · pid={} · dir={} =====",
+                          std::process::id(), dir.display()));
+    info("boot", &env_summary());
+    path()
+}
+
+/// 把本模块的 panic 记录器「链」到既有 hook 前面。必须在该函数最后一次
+/// `set_hook` 之后调用（本仓是 `init_crash_handler()` 末尾）。幂等，重复调用不叠层。
+pub fn chain_panic_hook() {
+    if HOOK_CHAINED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let prev = panic::take_hook();
     panic::set_hook(Box::new(move |p: &PanicHookInfo<'_>| {
         PANICS.fetch_add(1, Ordering::Relaxed);
@@ -243,13 +271,10 @@ pub fn install() -> String {
             let bt = std::backtrace::Backtrace::force_capture();
             emit("PANIC", "backtrace", &format!("{}", bt));
         }
+        // 旧的 hook（写 crash_sig.log）照常执行，两边都留档
         prev(p);
     }));
-
-    info("boot", &format!("===== unified_log 启动 · pid={} · dir={} =====",
-                          std::process::id(), dir.display()));
-    info("boot", &env_summary());
-    path()
+    info("boot", "panic hook 已链接（旧的 crash_sig.log hook 保留）");
 }
 
 pub fn path() -> String {
@@ -299,7 +324,6 @@ pub fn probe(name: &'static str, f: fn() -> String) {
 }
 
 pub fn selfcheck() -> String {
-    let mut out = String::new();
     let (dir, bytes, ring_len, nprob) = match LOG.get().and_then(|l| l.lock().ok().map(|g| {
         (g.dir.display().to_string(), g.bytes, g.ring.len(), g.probes.len())
     })) {
@@ -307,17 +331,15 @@ pub fn selfcheck() -> String {
         None => return "unified_log 未初始化".into(),
     };
 
-    out.push_str(&format!("log_dir      : {}\n", dir));
-    out.push_str(&format!("log_bytes    : {}\n", bytes));
-    out.push_str(&format!("ring_entries : {}\n", ring_len));
-    out.push_str(&format!("panics       : {}\n", PANICS.load(Ordering::Relaxed)));
-    out.push_str(&format!("dropped      : {}\n", DROPPED.load(Ordering::Relaxed)));
-    out.push_str(&format!("write_errors : {}\n", WRITE_ERRORS.load(Ordering::Relaxed)));
-    out.push_str(&format!("uptime_ms    : {}\n", up_ms()));
-    out.push_str(&format!("{}\n", env_summary()));
+    let mut out = format!("log_dir={}", dir);
+    out.push_str(&format!(" bytes={} ring={}", bytes, ring_len));
+    out.push_str(&format!(" panics={} dropped={} write_err={}",
+                          PANICS.load(Ordering::Relaxed),
+                          DROPPED.load(Ordering::Relaxed),
+                          WRITE_ERRORS.load(Ordering::Relaxed)));
+    out.push_str(&format!(" up={}ms {}", up_ms(), env_summary()));
 
     if nprob > 0 {
-        out.push_str("--- probes ---\n");
         let probes = match LOG.get() {
             Some(lock) => match lock.lock() {
                 Ok(g) => g.probes.clone(),
@@ -326,14 +348,15 @@ pub fn selfcheck() -> String {
             None => Vec::new(),
         };
         for (name, f) in probes {
-            let v = panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| "<probe panic>".into());
-            out.push_str(&format!("{:<14}: {}\n", name, v));
+            let v = panic::catch_unwind(AssertUnwindSafe(f))
+                .unwrap_or_else(|_| "<probe panic>".into());
+            out.push_str(&format!(" {}={}", name, v));
         }
     }
     out
 }
 
-/// 最近 n 条（时间正序）。给 `/debug/log?n=` 用。
+/// 最近 n 条（时间正序）。
 pub fn tail(n: usize) -> String {
     let Some(lock) = LOG.get() else { return "<未初始化>".into() };
     let g = match lock.lock() {
@@ -374,6 +397,18 @@ pub fn log_gate_blocked(where_: &str, why: &str) {
     emit("WARN", "gate", &format!("blocked at {}: {}", where_, why));
 }
 
+/// worker 心跳：写一条自检摘要并 flush（Android 上文件有缓冲，不 flush 可能丢最后几条）。
+pub fn heartbeat() {
+    info("hb", &selfcheck());
+    if let Some(lock) = LOG.get() {
+        if let Ok(mut g) = lock.lock() {
+            if let Some(f) = g.file.as_mut() {
+                let _ = f.flush();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +425,6 @@ mod tests {
         info("t", &long);
         let t = tail(1);
         assert_eq!(t.matches('\n').count(), 1);
+        assert!(t.contains("[截断]"));
     }
 }
