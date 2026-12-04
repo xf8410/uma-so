@@ -148,6 +148,14 @@ jobs:
           done
           echo "PKG_VERSION=$(grep -m1 '^version' hachimi_ura_plugin/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
 
+      # patched: patch44（零风险：只读 signal_guard 状态写进 unified_log，不改兜底行为）
+      - name: signal_guard 接入（ci_patch44，只读）
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python3 unified/ci_patch44.py 2>&1 | tee /tmp/patch44.txt || echo "::warning::ci_patch44 未应用（不影响产物）"
+          grep -aq 'ci_patch44:' hachimi_ura_plugin/src/lib.rs && echo "44=applied" || echo "44=skipped"
+
       - name: 顶层同名定义体检（只报告，不阻断）
         run: |
           python3 unified/dup_check.py hachimi_ura_plugin/src/lib.rs 2>&1 | tee /tmp/dup.txt || true
@@ -225,7 +233,7 @@ jobs:
           sha256sum "$SO" | tee /tmp/sha.txt
           mkdir -p dist
           cp "$SO" dist/libhachimi_ura-unified-v${PKG_VERSION}-arm64.so
-          for f in gates.txt chain-apply.txt patch42.txt orphans.txt dup.txt; do cp "/tmp/$f" dist/ 2>/dev/null || true; done
+          for f in gates.txt chain-apply.txt patch42.txt patch43.txt patch44.txt orphans.txt dup.txt; do cp "/tmp/$f" dist/ 2>/dev/null || true; done
           cp /tmp/gates.json dist/GATES.json 2>/dev/null || true
           cp unified/.festa/report.md dist/FESTA_REPORT.md 2>/dev/null || true
 
@@ -239,8 +247,9 @@ jobs:
             echo "target      : aarch64-linux-android (Android only)"
             echo "features    : ${FEATURE_FLAG:-none}"
             echo "pkg_version : $PKG_VERSION"
-            echo 'build_id    : 见 /health 的 "build" 字段'
+            echo 'build_id    : 见 /debug/unified 的 "build" 字段'
             echo "self_check  : curl -s 127.0.0.1:18765/debug/unified"
+            echo "signal_guard: 见 diag.log 里 tag=signal_guard 的行"
             echo "gate_mode   : $GATE_MODE (rc=${gate_rc:-?})"
             echo "festa       : ${FESTA}"
             echo "sha256      : $(cut -d' ' -f1 /tmp/sha.txt)"
@@ -312,6 +321,9 @@ jobs:
             echo
             echo "## 43"
             tail -20 /tmp/patch43.txt 2>/dev/null
+            echo
+            echo "## 44"
+            tail -20 /tmp/patch44.txt 2>/dev/null
           } > "$OUT"
           ls -l "$OUT"
           git config user.name "ci-bot"
