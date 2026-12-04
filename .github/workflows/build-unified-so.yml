@@ -137,6 +137,17 @@ jobs:
             grep -aq -- "$k" "$LIB" || { echo "::error::日志接入缺失: $k"; exit 1; }
           done
 
+      # patched: patch43
+      - name: 版本号与自证端点接入（ci_patch43）
+        run: |
+          set -o pipefail
+          python3 unified/ci_patch43.py 2>&1 | tee /tmp/patch43.txt
+          LIB=hachimi_ura_plugin/src/lib.rs
+          for k in 'const BUILD_ID:' 'path == "/debug/unified"' 'r#","build":""#' '/debug/unified",'; do
+            grep -aq -- "$k" "$LIB" || { echo "::error::ci_patch43 注入缺失: $k"; exit 1; }
+          done
+          echo "PKG_VERSION=$(grep -m1 '^version' hachimi_ura_plugin/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+
       - name: 顶层同名定义体检（只报告，不阻断）
         run: |
           python3 unified/dup_check.py hachimi_ura_plugin/src/lib.rs 2>&1 | tee /tmp/dup.txt || true
@@ -213,7 +224,7 @@ jobs:
           file "$SO" | grep -q "shared object" || { echo "::error::不是共享库"; exit 1; }
           sha256sum "$SO" | tee /tmp/sha.txt
           mkdir -p dist
-          cp "$SO" dist/libhachimi_ura-unified-arm64.so
+          cp "$SO" dist/libhachimi_ura-unified-v${PKG_VERSION}-arm64.so
           for f in gates.txt chain-apply.txt patch42.txt orphans.txt dup.txt; do cp "/tmp/$f" dist/ 2>/dev/null || true; done
           cp /tmp/gates.json dist/GATES.json 2>/dev/null || true
           cp unified/.festa/report.md dist/FESTA_REPORT.md 2>/dev/null || true
@@ -227,10 +238,13 @@ jobs:
             echo "built_at    : $date"
             echo "target      : aarch64-linux-android (Android only)"
             echo "features    : ${FEATURE_FLAG:-none}"
+            echo "pkg_version : $PKG_VERSION"
+            echo 'build_id    : 见 /health 的 "build" 字段'
+            echo "self_check  : curl -s 127.0.0.1:18765/debug/unified"
             echo "gate_mode   : $GATE_MODE (rc=${gate_rc:-?})"
             echo "festa       : ${FESTA}"
             echo "sha256      : $(cut -d' ' -f1 /tmp/sha.txt)"
-            echo "size_bytes  : $(stat -c %s dist/libhachimi_ura-unified-arm64.so)"
+            echo "size_bytes  : $(stat -c %s dist/libhachimi_ura-unified-v${PKG_VERSION}-arm64.so)"
             echo
             echo "== 运行时日志 =="
             echo "主路径: /sdcard/Android/data/jp.co.cygames.umamusume/files/uma_so/diag.log"
@@ -255,7 +269,7 @@ jobs:
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: libhachimi_ura-unified-${{ env.commit }}
+          name: libhachimi_ura-unified-v${{ env.PKG_VERSION }}-${{ env.commit }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
@@ -295,6 +309,9 @@ jobs:
             echo
             echo "## 门禁"
             tail -25 /tmp/gates.txt 2>/dev/null
+            echo
+            echo "## 43"
+            tail -20 /tmp/patch43.txt 2>/dev/null
           } > "$OUT"
           ls -l "$OUT"
           git config user.name "ci-bot"
