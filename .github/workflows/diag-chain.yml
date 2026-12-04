@@ -2,15 +2,17 @@ name: diag-chain
 
 # 诊断用：只跑「总装 + 清点 + 门禁」，不编译，把结果 commit 回仓库。
 # 目的：CI 日志在手机上读不全（会被截断），把关键输出落成文件才看得见。
+#
+# 注意：GitHub 不允许同一个 event 同时写 paths 和 paths-ignore（会 startup_failure，
+# 表现为「这次运行没有 job」）。所以这里只用 paths，并且只列脚本与文档，
+# unified/.logs/** 与 unified/.merge-state/** 天然不在里面，不会自激。
 on:
   workflow_dispatch:
   push:
     paths:
-      - "unified/**"
+      - "unified/*.py"
+      - "unified/*.md"
       - ".github/workflows/diag-chain.yml"
-    paths-ignore:
-      - "unified/.logs/**"
-      - "unified/.merge-state/**"
 
 permissions:
   contents: write
@@ -46,6 +48,31 @@ jobs:
           python3 unified/no_crash_gates.py > /tmp/04-gates.txt 2>&1
           echo "GATES_RC=$?" >> /tmp/04-gates.txt
 
+      # ---- 锚点勘探：给注入型补丁（日志/端点/hook）提供真实文本 ----
+      - name: 锚点勘探
+        run: |
+          set +e
+          {
+            echo "== 模块声明 =="
+            grep -nE '^[[:space:]]*(pub )?mod [a-z_]+;' hachimi_ura_plugin/src/lib.rs | head -40
+            echo
+            echo "== 顶层 fn（前 120 个）=="
+            grep -nE '^[[:space:]]*(pub(\([^)]*\))? )?(unsafe )?fn [a-zA-Z_]+' hachimi_ura_plugin/src/lib.rs | head -120
+            echo
+            echo "== 端点/路由出现的行（前 80 行）=="
+            grep -nE '"/[a-z]+(/[a-z_]+)*"' hachimi_ura_plugin/src/lib.rs | head -80
+            echo
+            echo "== 初始化候选 =="
+            grep -nE 'fn (init|install|plugin_init|on_load|ura_init|hachimi_init)[a-zA-Z_]*\(' hachimi_ura_plugin/src/lib.rs | head -40
+            echo
+            echo "== 线程/worker =="
+            grep -nE 'thread::(spawn|Builder)|matsuri-worker|MT_LAST_HIT' hachimi_ura_plugin/src/lib.rs | head -40
+            echo
+            echo "== signal_guard / ffi_guard 调用点 =="
+            grep -nE 'signal_guard::|ffi_guard::|hook_guard!' hachimi_ura_plugin/src/lib.rs | head -40
+          } > /tmp/05-anchors.txt 2>&1
+          wc -l /tmp/05-anchors.txt
+
       - name: 汇总并提交
         run: |
           set -e
@@ -54,15 +81,13 @@ jobs:
           {
             echo "# diag $(date -u +%FT%TZ) sha=${GITHUB_SHA:0:8}"
             echo
-            for f in /tmp/01-list.txt /tmp/02-apply.txt /tmp/03-orphans.txt /tmp/04-gates.txt; do
+            for f in /tmp/01-list.txt /tmp/02-apply.txt /tmp/03-orphans.txt /tmp/04-gates.txt /tmp/05-anchors.txt; do
               echo "########## $f ##########"
               cat "$f" || true
               echo
             done
             echo "########## lib.rs 现状 ##########"
             wc -l -c hachimi_ura_plugin/src/lib.rs
-            echo "mod 声明："
-            grep -nE '^[[:space:]]*(pub )?mod [a-z_]+;' hachimi_ura_plugin/src/lib.rs | head -40 || true
           } > "$OUT"
           ls -l "$OUT"
           git config user.name "diag-bot"
@@ -70,5 +95,5 @@ jobs:
           git add -A unified/.logs
           # actions/checkout 在 push 事件下是 detached HEAD，直接 git push 会报
           # "You are not currently on a branch."，所以显式推到 main。
-          git commit -m "diag: chain/gates 真实输出 ${GITHUB_SHA:0:8}" || echo "nothing to commit"
+          git commit -m "diag: chain/gates/anchors 真实输出 ${GITHUB_SHA:0:8}" || echo "nothing to commit"
           git push origin HEAD:refs/heads/main
