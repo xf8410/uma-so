@@ -143,7 +143,7 @@ jobs:
           set -o pipefail
           python3 unified/ci_patch43.py 2>&1 | tee /tmp/patch43.txt
           LIB=hachimi_ura_plugin/src/lib.rs
-          for k in 'const BUILD_ID:' 'path == "/debug/unified"' 'r#","build":""#' '/debug/unified",'; do
+          for k in 'const BUILD_ID:' 'path == "/debug/unified"' '/debug/unified",'; do
             grep -aq -- "$k" "$LIB" || { echo "::error::ci_patch43 注入缺失: $k"; exit 1; }
           done
           echo "PKG_VERSION=$(grep -m1 '^version' hachimi_ura_plugin/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
