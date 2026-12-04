@@ -1,12 +1,12 @@
 name: diag-chain
 
-# 诊断用：只跑「总装 + 清点 + 门禁」，不编译，把结果 commit 回仓库。
+# 诊断用：只跑「总装 + 日志接入 + 清点 + 门禁」，不编译，把结果 commit 回仓库。
 # 目的：CI 日志在手机上读不全（会被截断），把关键输出落成小文件才看得见。
 #
 # 输出（每个都单独成文件，手机上一屏能读完）：
 #   unified/.logs/brief-<sha>.txt      结论摘要
 #   unified/.logs/a-crash-<sha>.txt    init_crash_handler 全文（信号兜底接入点）
-#   unified/.logs/a-worker-<sha>.txt   matsuri worker 循环（活跃门 + 日志转写点）
+#   unified/.logs/a-worker-<sha>.txt   matsuri worker 循环（活跃门 + 心跳点）
 #   unified/.logs/a-route-<sha>.txt    路由注册表片段（端点注入点）
 #   unified/.logs/diag-<sha>.txt       全量
 #
@@ -45,6 +45,27 @@ jobs:
             tail -12 "$f" >> /tmp/02-apply.txt
           done
 
+      # ---- 日志功能接入（本次要验证的就是这一步） ----
+      - name: ci_patch42 日志接入
+        run: |
+          set +e
+          {
+            echo "===== dry-run ====="
+            python3 unified/ci_patch42.py --dry-run
+            echo "DRYRUN_RC=$?"
+            echo
+            echo "===== apply ====="
+            python3 unified/ci_patch42.py
+            echo "APPLY42_RC=$?"
+            echo
+            echo "===== 接入后计数 ====="
+            LIB=hachimi_ura_plugin/src/lib.rs
+            for k in 'mod unified_log;' 'ci_patch42: install' 'ci_patch42: chain' 'ci_patch42: heartbeat' 'chain_panic_hook' 'unified_log::'; do
+              printf '%-28s %s\n' "$k" "$(grep -ac -- "$k" "$LIB")"
+            done
+          } > /tmp/06-patch42.txt 2>&1
+          cat /tmp/06-patch42.txt
+
       - name: 孤儿模块
         run: python3 unified/mod_attach.py --list-orphans > /tmp/03-orphans.txt 2>&1 || true
 
@@ -64,7 +85,7 @@ jobs:
           # ---------- 全量 ----------
           {
             echo "# diag $(date -u +%FT%TZ) sha=$SHA8"
-            for f in /tmp/01-list.txt /tmp/02-apply.txt /tmp/03-orphans.txt /tmp/04-gates.txt; do
+            for f in /tmp/01-list.txt /tmp/02-apply.txt /tmp/06-patch42.txt /tmp/03-orphans.txt /tmp/04-gates.txt; do
               echo "########## $f ##########"
               cat "$f" || true
             done
@@ -78,18 +99,16 @@ jobs:
             echo "== 链 =="
             grep -E '链长|NO ' /tmp/01-list.txt || true
             echo
-            echo "== 应用 =="
+            echo "== 总装 =="
             grep -E '^APPLY_RC' /tmp/02-apply.txt || true
             grep -E '::error::|Traceback|SyntaxError|FileNotFound' /tmp/02-apply.txt | head -12 || true
+            echo
+            echo "== 日志接入 ci_patch42 =="
+            head -40 /tmp/06-patch42.txt || true
             echo
             echo "== 门禁 =="
             grep -E '^(G[0-9]+[a-z]?) ' /tmp/04-gates.txt | head -20 || true
             grep -E '^PASS=|GATES_RC' /tmp/04-gates.txt || true
-            echo
-            echo "== 守卫计数 =="
-            for k in 'hook_guard!' 'signal_guard::' 'init_crash_handler' 'MT_LAST_HIT' 'WorkSingleModeCharaData' 'unified_log'; do
-              printf '%-24s %s\n' "$k" "$(grep -ac -- "$k" "$LIB")"
-            done
             echo
             echo "== mod 声明 =="
             grep -naE '^[[:space:]]*(pub )?mod [a-z_]+;' "$LIB" | head -30 || true
@@ -98,12 +117,12 @@ jobs:
           # ---------- 接入点 1：init_crash_handler ----------
           START=$(grep -naE 'fn init_crash_handler' "$LIB" | head -1 | cut -d: -f1)
           : "${START:=1}"
-          sed -n "${START},$((START + 95))p" "$LIB" > "unified/.logs/a-crash-$SHA8.txt" 2>/dev/null || true
+          sed -n "${START},$((START + 45))p" "$LIB" > "unified/.logs/a-crash-$SHA8.txt" 2>/dev/null || true
 
           # ---------- 接入点 2：worker 循环 ----------
           WSTART=$(grep -naE 'matsuri-worker' "$LIB" | head -1 | cut -d: -f1)
           : "${WSTART:=1}"
-          sed -n "$((WSTART - 8)),$((WSTART + 55))p" "$LIB" > "unified/.logs/a-worker-$SHA8.txt" 2>/dev/null || true
+          sed -n "$((WSTART + 2)),$((WSTART + 45))p" "$LIB" > "unified/.logs/a-worker-$SHA8.txt" 2>/dev/null || true
 
           # ---------- 接入点 3：路由注册表 ----------
           RSTART=$(grep -naF '"/api/ai/matsuri"' "$LIB" | head -1 | cut -d: -f1)
@@ -116,5 +135,5 @@ jobs:
           git add -A unified/.logs
           # actions/checkout 在 push 事件下是 detached HEAD，直接 git push 会报
           # "You are not currently on a branch."，所以显式推到 main。
-          git commit -m "diag: chain/gates/anchors $SHA8" || echo "nothing to commit"
+          git commit -m "diag: chain/gates/patch42 $SHA8" || echo "nothing to commit"
           git push origin HEAD:refs/heads/main
