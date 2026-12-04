@@ -13,9 +13,13 @@ name: build-unified-so
 #   - 12 个 mod 本来就挂着，「孤儿模块」是伪问题
 #   - hook_guard! 全仓 0 处（44 个 extern hook 裸调用）、signal_guard 0 处调用
 #   - MT_LAST_HIT / WorkSingleModeCharaData 都在 → 两道关键防崩门本来就有
+#   - 首个真实编译错误：E0119 JournalRow 重复定义（ci_turn_journal 不幂等），已修
 #
-# 失败时会把 /tmp 日志提交成 unified/.logs/ci-<sha>.txt（手机读得完），
-# 所以 paths 只列脚本/源码，不列 unified/.logs/**，避免自激循环。
+# 失败时会把日志提交成 unified/.logs/ci-<sha>.txt（手机读得完），
+# paths 不含 unified/.logs/**，避免自激循环。
+#
+# 注意 cargo 一律 `--color never`：带 ANSI 色码时 `^error` 根本 grep 不到，
+# 第一版自诊因此漏掉了 E0428 等价信息。
 
 on:
   workflow_dispatch:
@@ -36,9 +40,7 @@ on:
     paths:
       - "unified/*.py"
       - "unified/*.md"
-      - "hachimi_ura_plugin/src/*.rs"
-      - "hachimi_ura_plugin/ci_patch*.py"
-      - "hachimi_ura_plugin/Cargo.toml"
+      - "hachimi_ura_plugin/**"
       - ".github/workflows/build-unified-so.yml"
 
 permissions:
@@ -65,6 +67,7 @@ jobs:
           echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           python3 -V; nproc; df -h / | tail -1
+          rustc -Vv | tee /tmp/rustc.txt
 
       - name: rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -109,9 +112,9 @@ jobs:
           rm -rf vendor/gamedata && mkdir -p vendor/gamedata
           for f in constants.json umaDB.json cardDB.json events.json text_data_dict.json manifest.json; do
             if [ -s "vendor/matsuri/data/$f" ]; then
-              cp -v "vendor/matsuri/data/$f" "vendor/gamedata/$f"
+              cp "vendor/matsuri/data/$f" "vendor/gamedata/$f"
             elif [ -s "vendor/matsuri/umaai_next/gamedata/$f" ]; then
-              cp -v "vendor/matsuri/umaai_next/gamedata/$f" "vendor/gamedata/$f"
+              cp "vendor/matsuri/umaai_next/gamedata/$f" "vendor/gamedata/$f"
             else
               echo "::error::missing gamedata/$f"; exit 1
             fi
@@ -136,6 +139,25 @@ jobs:
             grep -aq -- "$k" "$LIB" || { echo "::error::日志接入缺失: $k"; exit 1; }
           done
 
+      - name: 重复定义自检（E0428/E0119 的前置拦截）
+        run: |
+          LIB=hachimi_ura_plugin/src/lib.rs
+          python3 - "$LIB" > /tmp/dup.txt 2>&1 <<'PY'
+          import re,sys,collections
+          text=open(sys.argv[1],encoding='utf-8',errors='replace').read()
+          names=re.findall(r'(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:fn|struct|enum|union|static|const|type)\s+([A-Za-z_]\w*)',text)
+          dup={k:v for k,v in collections.Counter(names).items() if v>1}
+          print("顶层同名定义 %d 个：" % len(dup))
+          for k,v in sorted(dup.items(), key=lambda x:-x[1])[:40]:
+              print("  %-40s x%d" % (k,v))
+          sys.exit(1 if dup else 0)
+          PY
+          cat /tmp/dup.txt
+          rc=$?
+          if grep -q 'x2\|x3\|x4' /tmp/dup.txt; then
+            echo "::warning::存在顶层重复定义，cargo 会报 E0428/E0119（清单见下）"
+          fi
+
       - name: 模块清点
         run: python3 unified/mod_attach.py --list-orphans 2>&1 | tee /tmp/orphans.txt || true
 
@@ -143,7 +165,7 @@ jobs:
         run: |
           set -o pipefail
           cd hachimi_ura_plugin
-          cargo check --target aarch64-linux-android $FEATURE_FLAG 2>&1 | tee /tmp/check.txt | tail -60
+          cargo check --color never --target aarch64-linux-android $FEATURE_FLAG 2>&1 | tee /tmp/check.txt | tail -40
 
       # ---------------------------------------------------------------- festa
       - name: 拉取 3.28.16 合并线源码
@@ -167,7 +189,7 @@ jobs:
         continue-on-error: true
         run: |
           cd hachimi_ura_plugin
-          cargo check --target aarch64-linux-android $FEATURE_FLAG > /tmp/check-festa.txt 2>&1 || true
+          cargo check --color never --target aarch64-linux-android $FEATURE_FLAG > /tmp/check-festa.txt 2>&1 || true
           tail -40 /tmp/check-festa.txt
 
       # ---------------------------------------------------------------- 门禁
@@ -195,7 +217,7 @@ jobs:
         run: |
           set -o pipefail
           cd hachimi_ura_plugin
-          cargo build --release --target aarch64-linux-android $FEATURE_FLAG 2>&1 | tee /tmp/build.txt | tail -60
+          cargo build --release --color never --target aarch64-linux-android $FEATURE_FLAG 2>&1 | tee /tmp/build.txt | tail -40
 
       - name: 产物自检
         run: |
@@ -208,7 +230,7 @@ jobs:
           sha256sum "$SO" | tee /tmp/sha.txt
           mkdir -p dist
           cp "$SO" dist/libhachimi_ura-unified-arm64.so
-          for f in gates.txt chain-apply.txt patch42.txt orphans.txt; do cp "/tmp/$f" dist/ 2>/dev/null || true; done
+          for f in gates.txt chain-apply.txt patch42.txt orphans.txt dup.txt; do cp "/tmp/$f" dist/ 2>/dev/null || true; done
           cp /tmp/gates.json dist/GATES.json 2>/dev/null || true
           cp unified/.festa/report.md dist/FESTA_REPORT.md 2>/dev/null || true
 
@@ -233,6 +255,9 @@ jobs:
             echo
             echo "== 补丁链 =="
             grep -E '^\[' /tmp/chain-apply.txt 2>/dev/null || true
+            echo
+            echo "== 重复定义自检 =="
+            cat /tmp/dup.txt 2>/dev/null || true
             echo
             echo "== 日志接入 =="
             cat /tmp/patch42.txt 2>/dev/null || true
@@ -261,15 +286,22 @@ jobs:
           {
             echo "# build-unified-so 失败自诊 sha=${GITHUB_SHA:0:8} $(date -u +%FT%TZ)"
             echo "features=${FEATURE_FLAG:-none} gate_mode=$GATE_MODE"
+            cat /tmp/rustc.txt 2>/dev/null
             echo
-            echo "## cargo check 里的 error（最多 40 条）"
-            grep -nE '^error(\[E[0-9]+\])?:' /tmp/check.txt 2>/dev/null | head -40
+            echo "## error 块（每个带 12 行上下文）"
+            grep -n -A12 '^error' /tmp/check.txt 2>/dev/null | head -300
             echo
-            echo "## cargo check 尾部 120"
-            tail -120 /tmp/check.txt 2>/dev/null
+            echo "## error 行汇总"
+            grep -nE '^error' /tmp/check.txt 2>/dev/null | head -40
             echo
-            echo "## cargo build 尾部 120"
-            tail -120 /tmp/build.txt 2>/dev/null
+            echo "## check 尾部 80"
+            tail -80 /tmp/check.txt 2>/dev/null
+            echo
+            echo "## build 尾部 80"
+            tail -80 /tmp/build.txt 2>/dev/null
+            echo
+            echo "## 重复定义自检"
+            cat /tmp/dup.txt 2>/dev/null
             echo
             echo "## 链"
             tail -30 /tmp/chain-apply.txt 2>/dev/null
@@ -279,11 +311,6 @@ jobs:
             echo
             echo "## 门禁"
             tail -25 /tmp/gates.txt 2>/dev/null
-            echo
-            echo "## vendor"
-            tail -15 /tmp/vendor.txt 2>/dev/null
-            ls vendor 2>/dev/null
-            ls vendor/matsuri/crates 2>/dev/null | head
           } > "$OUT"
           ls -l "$OUT"
           git config user.name "ci-bot"
