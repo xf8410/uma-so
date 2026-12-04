@@ -133,15 +133,6 @@ def patch(text: str) -> tuple[str, list[str]]:
         text = text.replace(VERSION_ANCHOR, VERSION_ANCHOR + "\n" + BUILD_ID_BLOCK, 1)
         log.append("BUILD_ID: 已插入")
 
-    # ---- 2. /health 字段 ----
-    if 'r#"","build":""#' in text:
-        log.append("/health 字段: 已存在，跳过")
-    else:
-        if text.count(HEALTH_OLD) != 1:
-            raise ValueError("/health 拼装锚点出现 %d 次（应为 1）" % text.count(HEALTH_OLD))
-        text = text.replace(HEALTH_OLD, HEALTH_NEW, 1)
-        log.append("/health 字段: 已扩展 build/log_dir/counters")
-
     # ---- 3. /debug/unified 分支 ----
     if 'path == "/debug/unified"' in text:
         log.append("端点分支: 已存在，跳过")
