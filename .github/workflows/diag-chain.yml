@@ -1,0 +1,65 @@
+name: diag-chain
+
+# 诊断用：只跑「总装 + 清点 + 门禁」，不编译，把结果 commit 回仓库。
+# 目的：CI 日志在手机上读不全（会被截断），把关键输出落成文件才看得见。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 链清单
+        run: python3 unified/merge_chain.py --list > /tmp/01-list.txt 2>&1 || echo "LIST_FAILED" >> /tmp/01-list.txt
+
+      - name: 总装（允许失败，记录真相）
+        run: |
+          set +e
+          python3 unified/merge_chain.py --apply > /tmp/02-apply.txt 2>&1
+          echo "APPLY_RC=$?" >> /tmp/02-apply.txt
+          echo "--- 各补丁日志尾部 ---" >> /tmp/02-apply.txt
+          for f in unified/.merge-state/*.log; do
+            [ -f "$f" ] || continue
+            echo "===== $f =====" >> /tmp/02-apply.txt
+            tail -20 "$f" >> /tmp/02-apply.txt
+          done
+
+      - name: 孤儿模块
+        run: python3 unified/mod_attach.py --list-orphans > /tmp/03-orphans.txt 2>&1 || true
+
+      - name: 门禁
+        run: |
+          set +e
+          python3 unified/no_crash_gates.py > /tmp/04-gates.txt 2>&1
+          echo "GATES_RC=$?" >> /tmp/04-gates.txt
+
+      - name: 汇总并提交
+        run: |
+          set -e
+          mkdir -p unified/.logs
+          OUT="unified/.logs/diag-${GITHUB_SHA:0:8}.txt"
+          {
+            echo "# diag $(date -u +%FT%TZ) sha=${GITHUB_SHA:0:8}"
+            echo
+            for f in /tmp/01-list.txt /tmp/02-apply.txt /tmp/03-orphans.txt /tmp/04-gates.txt; do
+              echo "########## $f ##########"
+              cat "$f" || true
+              echo
+            done
+            echo "########## lib.rs 现状 ##########"
+            wc -l -c hachimi_ura_plugin/src/lib.rs
+            echo "mod 声明："
+            grep -nE '^[[:space:]]*(pub )?mod [a-z_]+;' hachimi_ura_plugin/src/lib.rs | head -40 || true
+          } > "$OUT"
+          ls -l "$OUT"
+          git config user.name "diag-bot"
+          git config user.email "diag-bot@users.noreply.github.com"
+          git add unified/.logs "$OUT" 2>/dev/null || git add -A unified/.logs
+          git commit -m "diag: chain/gates 真实输出 ${GITHUB_SHA:0:8}" || echo "nothing to commit"
+          git push
