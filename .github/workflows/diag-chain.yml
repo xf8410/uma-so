@@ -3,9 +3,12 @@ name: diag-chain
 # 诊断用：只跑「总装 + 清点 + 门禁」，不编译，把结果 commit 回仓库。
 # 目的：CI 日志在手机上读不全（会被截断），把关键输出落成文件才看得见。
 #
+# 输出两份：
+#   unified/.logs/brief-<sha>.txt   精简版（<4KB，手机上能一眼读完）
+#   unified/.logs/diag-<sha>.txt    全量版（给电脑看）
+#
 # 注意：GitHub 不允许同一个 event 同时写 paths 和 paths-ignore（会 startup_failure，
-# 表现为「这次运行没有 job」）。所以这里只用 paths，并且只列脚本与文档，
-# unified/.logs/** 与 unified/.merge-state/** 天然不在里面，不会自激。
+# 表现为「这次运行没有 job」）。所以这里只用 paths，并且只列脚本与文档。
 on:
   workflow_dispatch:
   push:
@@ -52,24 +55,31 @@ jobs:
       - name: 锚点勘探
         run: |
           set +e
+          LIB=hachimi_ura_plugin/src/lib.rs
           {
-            echo "== 模块声明 =="
-            grep -nE '^[[:space:]]*(pub )?mod [a-z_]+;' hachimi_ura_plugin/src/lib.rs | head -40
+            echo "== mod 声明 =="
+            grep -nE '^[[:space:]]*(pub )?mod [a-z_]+;' "$LIB" | head -30
             echo
-            echo "== 顶层 fn（前 120 个）=="
-            grep -nE '^[[:space:]]*(pub(\([^)]*\))? )?(unsafe )?fn [a-zA-Z_]+' hachimi_ura_plugin/src/lib.rs | head -120
-            echo
-            echo "== 端点/路由出现的行（前 80 行）=="
-            grep -nE '"/[a-z]+(/[a-z_]+)*"' hachimi_ura_plugin/src/lib.rs | head -80
+            echo "== 端点字面量（前 25）=="
+            grep -noE '"/[a-z]+(/[a-z_]+)*"' "$LIB" | head -25
             echo
             echo "== 初始化候选 =="
-            grep -nE 'fn (init|install|plugin_init|on_load|ura_init|hachimi_init)[a-zA-Z_]*\(' hachimi_ura_plugin/src/lib.rs | head -40
+            grep -nE 'fn (init|install|plugin_init|on_load|ura_init|hachimi_init|entry)[a-zA-Z_]*\(' "$LIB" | head -12
             echo
-            echo "== 线程/worker =="
-            grep -nE 'thread::(spawn|Builder)|matsuri-worker|MT_LAST_HIT' hachimi_ura_plugin/src/lib.rs | head -40
+            echo "== worker / 线程 =="
+            grep -nE 'thread::spawn|matsuri-worker|MT_LAST_HIT' "$LIB" | head -12
             echo
-            echo "== signal_guard / ffi_guard 调用点 =="
-            grep -nE 'signal_guard::|ffi_guard::|hook_guard!' hachimi_ura_plugin/src/lib.rs | head -40
+            echo "== 守卫调用计数 =="
+            printf 'hook_guard!  : %s\n' "$(grep -c 'hook_guard!' "$LIB")"
+            printf 'signal_guard : %s\n' "$(grep -c 'signal_guard' "$LIB")"
+            printf 'WorkSingleModeCharaData: %s\n' "$(grep -c 'WorkSingleModeCharaData' "$LIB")"
+            printf 'MT_LAST_HIT  : %s\n' "$(grep -c 'MT_LAST_HIT' "$LIB")"
+            printf 'unwrap()     : %s\n' "$(grep -c '\.unwrap()' "$LIB")"
+            printf 'festa        : %s\n' "$(grep -ci 'festa' "$LIB")"
+            echo
+            echo "== 顶层 fn（前 60 个，仅名字）=="
+            grep -oE '^(pub(\([^)]*\))? )?(unsafe )?fn [a-zA-Z_]+' "$LIB" | sed 's/.*fn //' | head -60 | tr '\n' ' '
+            echo
           } > /tmp/05-anchors.txt 2>&1
           wc -l /tmp/05-anchors.txt
 
@@ -77,23 +87,49 @@ jobs:
         run: |
           set -e
           mkdir -p unified/.logs
-          OUT="unified/.logs/diag-${GITHUB_SHA:0:8}.txt"
+          SHA8=${GITHUB_SHA:0:8}
+
+          # ---------- 全量 ----------
+          FULL="unified/.logs/diag-$SHA8.txt"
           {
-            echo "# diag $(date -u +%FT%TZ) sha=${GITHUB_SHA:0:8}"
+            echo "# diag $(date -u +%FT%TZ) sha=$SHA8"
             echo
             for f in /tmp/01-list.txt /tmp/02-apply.txt /tmp/03-orphans.txt /tmp/04-gates.txt /tmp/05-anchors.txt; do
               echo "########## $f ##########"
               cat "$f" || true
               echo
             done
-            echo "########## lib.rs 现状 ##########"
+            echo "########## lib.rs ##########"
             wc -l -c hachimi_ura_plugin/src/lib.rs
-          } > "$OUT"
-          ls -l "$OUT"
+          } > "$FULL"
+
+          # ---------- 精简（手机上读这份） ----------
+          BRIEF="unified/.logs/brief-$SHA8.txt"
+          {
+            echo "# brief sha=$SHA8 $(date -u +%FT%TZ)"
+            echo
+            echo "== 链 =="
+            grep -E '链长|NO ' /tmp/01-list.txt || true
+            echo
+            echo "== 应用结果 =="
+            grep -E '^APPLY_RC' /tmp/02-apply.txt || true
+            grep -E '::error::|Traceback|Error|error:|failed' /tmp/02-apply.txt | head -25 || true
+            echo "--- 失败步骤日志尾部 ---"
+            awk '/^===== .*log =====/{f=1; buf=$0; next} f{buf=buf"\n"$0} END{}' /tmp/02-apply.txt >/dev/null 2>&1 || true
+            tail -30 /tmp/02-apply.txt
+            echo
+            echo "== 门禁 =="
+            grep -E '^(PASS|WARN|FAIL)|^PASS=|GATES_RC' /tmp/04-gates.txt | head -20 || true
+            echo
+            echo "== 锚点 =="
+            cat /tmp/05-anchors.txt 2>/dev/null | head -70 || true
+          } > "$BRIEF"
+
+          ls -l "$FULL" "$BRIEF"
           git config user.name "diag-bot"
           git config user.email "diag-bot@users.noreply.github.com"
           git add -A unified/.logs
           # actions/checkout 在 push 事件下是 detached HEAD，直接 git push 会报
           # "You are not currently on a branch."，所以显式推到 main。
-          git commit -m "diag: chain/gates/anchors 真实输出 ${GITHUB_SHA:0:8}" || echo "nothing to commit"
+          git commit -m "diag: chain/gates/anchors $SHA8" || echo "nothing to commit"
           git push origin HEAD:refs/heads/main
