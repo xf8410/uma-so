@@ -4,6 +4,13 @@ name: diag-chain
 # 目的：CI 日志在手机上读不全（会被截断），把关键输出落成文件才看得见。
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "unified/**"
+      - ".github/workflows/diag-chain.yml"
+    paths-ignore:
+      - "unified/.logs/**"
+      - "unified/.merge-state/**"
 
 permissions:
   contents: write
