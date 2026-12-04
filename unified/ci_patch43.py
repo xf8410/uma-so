@@ -11,25 +11,25 @@
 
 1. **版本三处对齐**（改一处就全变，不靠人记）：
    - 外部：`Cargo.toml` → `version = "3.30.0"`
-   - 内置：`lib.rs:22` 的 `PLUGIN_VERSION = env!("CARGO_PKG_VERSION")` → `/health` 的 `"version"`
+   - 内置：`lib.rs` 的 `PLUGIN_VERSION = env!("CARGO_PKG_VERSION")` → `/health` 的 `"version"`
    - 构建：`build.rs` 注入 `URA_BUILD`（git 短 sha）→ 本补丁新增 `BUILD_ID` 常量
-   于是 `/health` 里能同时看到 `"version":"3.30.0","build":"8179cc2"`。
+   于是 `/health` 里能同时看到 `"version":"3.30.0","build":"<sha>"`。
 
 2. **功能自证**：新增 `/debug/unified`，一次把「这个 so 到底带了什么」吐出来：
-   版本 / 构建 / 日志目录 / panic 与写入计数 / selfcheck 摘要 / 最近 30 条日志。
-   文件名相同、so 换没换、日志功能在不在，看这一个端点就知道，不用比版本号。
+   版本 / 构建 / 日志目录与计数 / selfcheck 摘要 / 最近 30 条日志。
+   同名文件换了没换、日志功能在不在，看这一个端点就知道，不用比版本号。
 
 ## 锚点（都在 main 的 lib.rs 上核过）
 
 | # | 锚点 | 做什么 |
 |---|---|---|
 | 1 | `const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");` | 后面加 `BUILD_ID` |
-| 2 | `s.push_str(&endpoint_list_json());\n        s.push_str("]}");` | /health 补 build / log / counters |
+| 2 | `s.push_str(&endpoint_list_json());` + `s.push_str("]}");` | /health 补 build / log_dir / counters |
 | 3 | `    } else if path == "/" \|\| path == "/health" {` | 前面插 `/debug/unified` 分支 |
-| 4 | `\n            "/health",\n`（12 空格，启动白名单） | 加白名单项 |
-| 5 | `\n    "/health",\n`（4 空格，端点总表） | 加端点表项 |
+| 4 | `\\n            "/health",\\n`（12 空格，启动白名单） | 加白名单项 |
+| 5 | `\\n    "/health",\\n`（4 空格，端点总表） | 加端点表项 |
 
-4 必须排在 5 前面：12 空格那行的子串含 4 空格写法，顺序反了会误替换。
+**4 必须排在 5 前面**：12 空格那行包含 4 空格写法的子串，顺序反了会误替换。
 
 ## 用法
 
@@ -51,6 +51,7 @@ LIB = ROOT / "hachimi_ura_plugin" / "src" / "lib.rs"
 
 MARK = "// ci_patch43:"
 VERSION_ANCHOR = 'const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");'
+
 BUILD_ID_BLOCK = '''
 /// 构建标识：git 短 sha，由 build.rs 的 `cargo:rustc-env=URA_BUILD` 注入；
 /// 源码包没有 .git 时回退 "dev"。与 `PLUGIN_VERSION` 一起出现在 /health 与 /debug/unified。
@@ -63,6 +64,7 @@ const BUILD_ID: &str = match option_env!("URA_BUILD") {
 
 HEALTH_OLD = '''        s.push_str(&endpoint_list_json());
         s.push_str("]}");'''
+
 HEALTH_NEW = '''        s.push_str(&endpoint_list_json());
         s.push_str(r#"","build":""#);
         s.push_str(BUILD_ID);
@@ -104,10 +106,10 @@ def diagnose(text: str) -> str:
     out = ["候选诊断（把这些行贴给补丁作者校准锚点）："]
     checks = [
         (r'(?m)^.*PLUGIN_VERSION.*$', "PLUGIN_VERSION 行"),
-        (r'(?m)^\s*s\.push_str\(&endpoint_list_json\(\);\s*$', "endpoint_list_json 行"),
-        (r'(?m)^.*else if path == "/" \|\| path == "/health".*$', "health 分发分支"),
-        (r'(?m)^\s*"/health",\s*$', "/health 表项（含缩进）"),
-        (r'(?m)^\s*"/debug/[a-z_]+",\s*$', "/debug 表项样例"),
+        (r'(?m)^\s*s\.push_str\(&endpoint_list_json\(\);.*$', "endpoint_list_json 行"),
+        (r'(?m)^.*path == "/" \|\| path == "/health".*$', "health 分发分支"),
+        (r'(?m)^[ \t]*"/health",[ \t]*$', "/health 表项（含缩进）"),
+        (r'(?m)^[ \t]*"/debug/[a-z_]+",[ \t]*$', "/debug 表项样例"),
     ]
     for pat, label in checks:
         hits = re.findall(pat, text)
@@ -118,11 +120,11 @@ def diagnose(text: str) -> str:
 def patch(text: str) -> tuple[str, list[str]]:
     log: list[str] = []
 
-    if MARK in text and "/debug/unified" in text:
+    if MARK in text and 'path == "/debug/unified"' in text:
         log.append("已应用（检测到 ci_patch43 标记与端点），跳过")
         return text, log
 
-    # 1. BUILD_ID
+    # ---- 1. BUILD_ID ----
     if "const BUILD_ID:" in text:
         log.append("BUILD_ID: 已存在，跳过")
     else:
@@ -131,7 +133,7 @@ def patch(text: str) -> tuple[str, list[str]]:
         text = text.replace(VERSION_ANCHOR, VERSION_ANCHOR + "\n" + BUILD_ID_BLOCK, 1)
         log.append("BUILD_ID: 已插入")
 
-    # 2. /health 字段
+    # ---- 2. /health 字段 ----
     if 'r#"","build":""#' in text:
         log.append("/health 字段: 已存在，跳过")
     else:
@@ -140,7 +142,7 @@ def patch(text: str) -> tuple[str, list[str]]:
         text = text.replace(HEALTH_OLD, HEALTH_NEW, 1)
         log.append("/health 字段: 已扩展 build/log_dir/counters")
 
-    # 3. /debug/unified 分支
+    # ---- 3. /debug/unified 分支 ----
     if 'path == "/debug/unified"' in text:
         log.append("端点分支: 已存在，跳过")
     else:
@@ -149,16 +151,13 @@ def patch(text: str) -> tuple[str, list[str]]:
         text = text.replace(HEALTH_ROUTE_ANCHOR, UNIFIED_ROUTE, 1)
         log.append("端点分支: 已插入 /debug/unified")
 
-    # 4. 启动白名单（12 空格），必须在 5 之前
-    if BOOT_NEW.strip() and '"/debug/unified",' in text.split("BOOT_SAFE_EXACT")[1][:2000] if "BOOT_SAFE_EXACT" in text else False:
-        log.append("启动白名单: 已存在，跳过")
-    else:
-        if text.count(BOOT_OLD) != 1:
-            raise ValueError("启动白名单锚点出现 %d 次（应为 1，12 空格）" % text.count(BOOT_OLD))
-        text = text.replace(BOOT_OLD, BOOT_NEW, 1)
-        log.append("启动白名单: 已加 /debug/unified")
+    # ---- 4. 启动白名单（12 空格）——必须在 5 之前 ----
+    if text.count(BOOT_OLD) != 1:
+        raise ValueError("启动白名单锚点出现 %d 次（应为 1，12 空格）" % text.count(BOOT_OLD))
+    text = text.replace(BOOT_OLD, BOOT_NEW, 1)
+    log.append("启动白名单: 已加 /debug/unified")
 
-    # 5. 端点总表（4 空格）
+    # ---- 5. 端点总表（4 空格）----
     if text.count(LIST_OLD) != 1:
         raise ValueError("端点总表锚点出现 %d 次（应为 1，4 空格）" % text.count(LIST_OLD))
     text = text.replace(LIST_OLD, LIST_NEW, 1)
