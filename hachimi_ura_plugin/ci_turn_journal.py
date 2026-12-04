@@ -1,18 +1,43 @@
 from pathlib import Path
-p=Path('src/lib.rs')
-s=p.read_text()
-def one(a,b):
+import sys
+
+p = Path('src/lib.rs')
+s = p.read_text()
+
+# ---------------------------------------------------------------------------
+# 幂等守卫（2026-12-04 修）
+#
+# 原来这个脚本是「无条件把 journal 块追加到文件末尾」。ci_patch26 的 CHAIN 里带了
+# 它，链上又有别的步骤会再调一次，于是同一个文件里出现两份
+# `#[derive(Clone,PartialEq)] struct JournalRow { ... }`，
+# cargo check 直接报：
+#   error[E0119]: conflicting implementations of trait `PartialEq` for type `JournalRow`
+#   --> src/lib.rs:31083:16
+# 整条统一构建线就是卡在这一处 —— 不是功能问题，是补丁不幂等。
+#
+# 守卫放在最前面：文件里已经有 JournalRow 就认为已应用，直接正常退出（code 0），
+# 让调用方（ci_patch26 的 runpy 循环）继续往下走，而不是抛错。
+# ---------------------------------------------------------------------------
+if 'struct JournalRow' in s:
+    print('ci_turn_journal: 已应用（检测到 JournalRow），跳过')
+    sys.exit(0)
+
+
+def one(a, b):
     global s
-    if s.count(a)!=1: raise ValueError('journal anchor: '+a)
-    s=s.replace(a,b,1)
-a='let blue_sparks = resolve_blue_sparks_cached(sm_chara_id, lim, turn);'
+    if s.count(a) != 1:
+        raise ValueError('journal anchor: ' + a)
+    s = s.replace(a, b, 1)
+
+
+a = 'let blue_sparks = resolve_blue_sparks_cached(sm_chara_id, lim, turn);'
 one(a, r'''let learned = mt_read_chara_skill_state(chara);
     let mut ids:Vec<_>=learned.acquired_ids.into_iter().collect(); ids.sort_unstable();
     let story_obj_field=if ids.is_empty(){story_obj_field}else{format!("{},\"journalSkillIds\":[{}]",story_obj_field,ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","))};
-    '''+a)
-a='audit_choice(eff_epoch,decision.turn,decision.chosen_tag,eff_hash);'
-one(a,a+r''' if eff_turn==decision.turn && extract_json_int(&frame,"\"turn\"")==Some(i64::from(eff_turn)) { journal_record(eff_epoch,eff_turn,&frame,decision.action_desc.clone(),decision.turn_luck,decision.total_luck); }''')
-s+=r'''
+    ''' + a)
+a = 'audit_choice(eff_epoch,decision.turn,decision.chosen_tag,eff_hash);'
+one(a, a + r''' if eff_turn==decision.turn && extract_json_int(&frame,"\"turn\"")==Some(i64::from(eff_turn)) { journal_record(eff_epoch,eff_turn,&frame,decision.action_desc.clone(),decision.turn_luck,decision.total_luck); }''')
+s += r'''
 #[derive(Clone,PartialEq)]
 struct JournalRow {t:i32,pt:Option<i64>,ids:Option<Vec<i32>>,race:Vec<i32>,act:String,l:Option<f64>,sum:Option<f64>}
 fn journal_record(e:i32,t:i32,f:&str,act:String,l:Option<f64>,sum:Option<f64>){
@@ -36,3 +61,4 @@ fn journal_worker(rx:std::sync::mpsc::Receiver<(i32,JournalRow)>){
 }
 '''
 p.write_text(s)
+print('ci_turn_journal: 应用完成')
