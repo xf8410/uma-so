@@ -1,9 +1,13 @@
 [package]
 name = "hachimi_ura"
-version = "3.29.1"
+# 统一线版本：内置版本号 = 外部版本号 = 这一行。
+# lib.rs 里 `const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");`，
+# /health 的 "version" 字段直接用它 —— 改这里，桥里的版本号就同步变了。
+# 3.30.0 = 补丁链 1→40 全量 + unified_log 日志 + 12 道门禁的合并版。
+version = "3.30.0"
 edition = "2021"
 authors = ["URA Plugin Developer"]
-description = "Umamusume Response Analyzer - URA Blackboard Plugin for Hachimi (minimal V3)"
+description = "Umamusume Response Analyzer - URA Blackboard Plugin for Hachimi (unified line: chain 1->40 + unified_log)"
 
 [lib]
 crate-type = ["cdylib"]
