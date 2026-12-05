@@ -18645,13 +18645,13 @@ extern "C" fn mission_receive_hook_handler(
         if !id_array.is_null() {
             // Il2CppArray: obj(16) | bounds(8) | max_length(u32@0x18) | vector@0x20
             let mut len_buf = [0u8; 4];
-            if safe_read((id_array as usize + 0x18) as usize, &mut len_buf) {
+            if safe_read((id_array as usize + 0x18) as u64, &mut len_buf) > 0 {
                 let len = u32::from_le_bytes(len_buf) as usize;
                 let n = len.min(200);
                 let mut ids: Vec<i32> = Vec::with_capacity(n);
                 for i in 0..n {
                     let mut b = [0u8; 4];
-                    if safe_read(id_array as usize + 0x20 + i * 4, &mut b) {
+                    if safe_read((id_array as usize + 0x20 + i * 4) as u64, &mut b) > 0 {
                         ids.push(i32::from_le_bytes(b));
                     }
                 }
