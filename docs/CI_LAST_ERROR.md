@@ -1,7 +1,7 @@
 # CI 最近一次失败日志
 
-- run: 47579456619
-- sha: e0d4fa66b9d89b4bcc04fc1bbe103e41fec37398
+- run: 47579795604
+- sha: 366332a32314d255cef157be047f019e9c3bb54d
 
 ## 大小
 ```
@@ -9,9 +9,9 @@
 ## cargo error
 ```
 309:error[E0308]: mismatched types
-310-     --> src/lib.rs:31265:26
+310-     --> src/lib.rs:24369:26
 311-      |
-312-31265 |             if safe_read((id_array as usize + 0x18) as usize, &mut len_buf) {
+312-24369 |             if safe_read((id_array as usize + 0x18) as usize, &mut len_buf) {
 313-      |                --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `u64`, found `usize`
 314-      |                |
 315-      |                arguments to this function are incorrect
@@ -21,15 +21,15 @@
 319-      |
 --
 327:error[E0308]: mismatched types
-328-     --> src/lib.rs:31265:16
+328-     --> src/lib.rs:24369:16
 329-      |
-330-31265 |             if safe_read((id_array as usize + 0x18) as usize, &mut len_buf) {
+330-24369 |             if safe_read((id_array as usize + 0x18) as usize, &mut len_buf) {
 331-      |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `bool`, found `isize`
 332-
 333:error[E0308]: mismatched types
-334-     --> src/lib.rs:31271:34
+334-     --> src/lib.rs:24375:34
 335-      |
-336-31271 |                     if safe_read(id_array as usize + 0x20 + i * 4, &mut b) {
+336-24375 |                     if safe_read(id_array as usize + 0x20 + i * 4, &mut b) {
 337-      |                        --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `u64`, found `usize`
 338-      |                        |
 339-      |                        arguments to this function are incorrect
@@ -39,9 +39,9 @@
 343-      |
 --
 351:error[E0308]: mismatched types
-352-     --> src/lib.rs:31271:24
+352-     --> src/lib.rs:24375:24
 353-      |
-354-31271 |                     if safe_read(id_array as usize + 0x20 + i * 4, &mut b) {
+354-24375 |                     if safe_read(id_array as usize + 0x20 + i * 4, &mut b) {
 355-      |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `bool`, found `isize`
 356-
 357-warning: unnecessary `unsafe` block
@@ -50,46 +50,46 @@
 360-105 |         let ok = unsafe { be.install(target as *mut c_void, repl, &mut orig as *mut _) };
 361-    |                  ^^^^^^ unnecessary `unsafe` block
 --
-566:error[E0133]: call to unsafe function `ura_log` is unsafe and requires unsafe function or block
-567-     --> src/lib.rs:31377:5
-568-      |
-569-31377 | /     ura_log(
-570-31378 | |         2,
-571-31379 | |         &format!("action_mission_receive: sent={} fail={} total={}", sent, fail, ids.len()),
-572-31380 | |     );
-573-      | |_____^ call to unsafe function
-574-      |
-575-      = note: consult the function's documentation for information on how to avoid undefined behavior
-576-
+541:error[E0133]: call to unsafe function `ura_log` is unsafe and requires unsafe function or block
+542-     --> src/lib.rs:24481:5
+543-      |
+544-24481 | /     ura_log(
+545-24482 | |         2,
+546-24483 | |         &format!("action_mission_receive: sent={} fail={} total={}", sent, fail, ids.len()),
+547-24484 | |     );
+548-      | |_____^ call to unsafe function
+549-      |
+550-      = note: consult the function's documentation for information on how to avoid undefined behavior
+551-
 --
 581:error: could not compile `hachimi_ura` (lib) due to 5 previous errors; 29 warnings emitted
 ```
 ## cargo 尾部
 ```
+warning: value assigned to `all_events_count` is never read
+     --> src/lib.rs:27987:37
+      |
+27987 |       let mut all_events_count: i32 = 0;
+      |                                       ^ this value is reassigned later and never used
+...
+28026 | /             all_events_count = conn
+28027 | |                 .query_row("SELECT COUNT(*) FROM single_mode_story_data", [], |r| {
+28028 | |                     r.get(0)
+28029 | |                 })
+28030 | |                 .unwrap_or(0);
       | |_____________________________- `all_events_count` is overwritten here before the previous value is read
 
 warning: unused variable: `ds_class`
-     --> src/lib.rs:28340:9
+     --> src/lib.rs:28516:9
       |
-28340 |     let ds_class = get_class_from_object(ds_obj);
+28516 |     let ds_class = get_class_from_object(ds_obj);
       |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_ds_class`
 
 warning: unused variable: `is_literal`
-     --> src/lib.rs:29364:13
+     --> src/lib.rs:29540:13
       |
-29364 |         let is_literal = match field_get_flags {
+29540 |         let is_literal = match field_get_flags {
       |             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_literal`
-
-error[E0133]: call to unsafe function `ura_log` is unsafe and requires unsafe function or block
-     --> src/lib.rs:31377:5
-      |
-31377 | /     ura_log(
-31378 | |         2,
-31379 | |         &format!("action_mission_receive: sent={} fail={} total={}", sent, fail, ids.len()),
-31380 | |     );
-      | |_____^ call to unsafe function
-      |
-      = note: consult the function's documentation for information on how to avoid undefined behavior
 
 Some errors have detailed explanations: E0133, E0308.
 For more information about an error, try `rustc --explain E0133`.
