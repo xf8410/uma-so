@@ -33,6 +33,9 @@ mod ui_rename;
 const ENDPOINTS: &[&str] = &[
     "/",
     "/action/latest",
+    "/action/status",
+    "/action/arm",
+    "/action/mission_receive",
     "/api/auth/clear",
     "/api/auth/handshake",
     "/api/auth/headers",
@@ -9017,6 +9020,12 @@ fn handle_http(mut stream: std::net::TcpStream) {
         unsafe { gfx_set(&full_uri) }
     } else if path == "/gfx/reset" {
         unsafe { gfx_reset() }
+    } else if path == "/action/status" {
+        action_status_guarded()
+    } else if path == "/action/arm" {
+        action_arm_guarded()
+    } else if path.starts_with("/action/mission_receive") {
+        action_mission_receive_guarded(&full_uri)
     } else if path == "/wallet" {
         unsafe { wallet_read() }
     } else if path == "/hachimi/config" {
@@ -25476,5 +25485,181 @@ unsafe fn il2cpp_dump_all_methods(letter: &str) -> String {
         total_methods,
         json_escape(&filter_letter),
         all_classes.join(",")
+    )
+}
+
+
+// ============================================================
+// v3.30.4 (2026-12-06): /action/* —— 动作层（一键领奖）
+// 设计：不碰协议、不造请求；只 invoke 官方控制器方法，让官方客户端自己发请求。
+// 步骤：/action/arm 挂 hook → 用户在游戏里点一次"全部领取" → 缓存 (控制器实例, missionId[])
+//       之后 /action/mission_receive 用缓存实例逐条调 SendMissionReceiveAPISingle(int)
+// 铁律：全局动作互斥 / GAME_INITIALIZED 门控 / 单次上限 50 条 / 失败落日志
+// ============================================================
+
+static ACTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static MR_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MR_INSTANCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static MR_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static MR_IDS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+fn action_busy() -> String {
+    r#"{"ok":false,"error":"busy","hint":"another /action/* is running"}"#.to_string()
+}
+
+fn action_guard_json() -> Option<String> {
+    if !GAME_INITIALIZED.load(Ordering::Relaxed) {
+        return Some(r#"{"ok":false,"error":"game_not_initialized"}"#.to_string());
+    }
+    None
+}
+
+fn action_status_guarded() -> String {
+    let ids = MR_IDS.lock().map(|v| v.len()).unwrap_or(0);
+    format!(
+        r#"{{"ok":true,"armed":{},"instance":"0x{:x}","hits":{},"cached_ids":{},"game_initialized":{}}}"#,
+        MR_ARMED.load(Ordering::Relaxed),
+        MR_INSTANCE.load(Ordering::Relaxed),
+        MR_HITS.load(Ordering::Relaxed),
+        ids,
+        GAME_INITIALIZED.load(Ordering::Relaxed)
+    )
+}
+
+extern "C" fn mission_receive_hook_handler(
+    this: *mut c_void,
+    id_array: *mut c_void,
+    is_receive_all: bool,
+) {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if !this.is_null() {
+            MR_INSTANCE.store(this as usize, Ordering::Relaxed);
+        }
+        MR_HITS.fetch_add(1, Ordering::Relaxed);
+        if !id_array.is_null() {
+            // Il2CppArray: obj(16) | bounds(8) | max_length(u32@0x18) | vector@0x20
+            let mut len_buf = [0u8; 4];
+            if safe_read((id_array as usize + 0x18) as usize, &mut len_buf) {
+                let len = u32::from_le_bytes(len_buf) as usize;
+                let n = len.min(200);
+                let mut ids: Vec<i32> = Vec::with_capacity(n);
+                for i in 0..n {
+                    let mut b = [0u8; 4];
+                    if safe_read(id_array as usize + 0x20 + i * 4, &mut b) {
+                        ids.push(i32::from_le_bytes(b));
+                    }
+                }
+                if let Ok(mut slot) = MR_IDS.lock() {
+                    *slot = ids;
+                }
+                ura_log(
+                    2,
+                    &format!("mission_receive_hook: is_all={} ids={}", is_receive_all, n),
+                );
+            }
+        }
+        let trampoline = interceptor_get_trampoline(mission_receive_hook_handler as usize);
+        if trampoline != 0 {
+            type FnType = unsafe extern "C" fn(*mut c_void, *mut c_void, bool);
+            let original: FnType = std::mem::transmute(trampoline);
+            original(this, id_array, is_receive_all);
+        }
+    }))
+    .unwrap_or_else(|_| unsafe { ura_log(1, "mission_receive_hook: panic caught") });
+}
+
+fn action_arm_guarded() -> String {
+    let _g = match ACTION_LOCK.try_lock() {
+        Ok(g) => g,
+        Err(_) => return action_busy(),
+    };
+    if MR_ARMED.load(Ordering::Relaxed) {
+        return action_status_guarded();
+    }
+    unsafe {
+        if API.is_null() {
+            return r#"{"ok":false,"error":"api_null"}"#.to_string();
+        }
+        let image = get_image();
+        if image.is_null() {
+            return r#"{"ok":false,"error":"image_null"}"#.to_string();
+        }
+        let class = find_class_by_short_name(image, "MissionViewController");
+        if class.is_null() {
+            return r#"{"ok":false,"error":"class_not_found","name":"MissionViewController"}"#.to_string();
+        }
+        let addr = find_method_addr(class, "SendMissionReceiveAPI", 2);
+        if addr == 0 {
+            return r#"{"ok":false,"error":"method_not_found","name":"SendMissionReceiveAPI(int[],bool)"}"#.to_string();
+        }
+        if interceptor_hook(addr, mission_receive_hook_handler as usize) {
+            MR_ARMED.store(true, Ordering::Relaxed);
+            ura_log(2, &format!("action_arm: hooked SendMissionReceiveAPI @0x{:x}", addr));
+            format!(
+                r#"{{"ok":true,"armed":true,"addr":"0x{:x}","next":"在游戏里点一次『全部领取』，然后 GET /action/status"}}"#,
+                addr
+            )
+        } else {
+            format!(r#"{{"ok":false,"error":"hook_failed","addr":"0x{:x}"}}"#, addr)
+        }
+    }
+}
+
+fn action_mission_receive_guarded(full_uri: &str) -> String {
+    if let Some(err) = action_guard_json() {
+        return err;
+    }
+    let _g = match ACTION_LOCK.try_lock() {
+        Ok(g) => g,
+        Err(_) => return action_busy(),
+    };
+    let inst = MR_INSTANCE.load(Ordering::Relaxed);
+    if inst == 0 {
+        return r#"{"ok":false,"error":"not_armed","hint":"先 GET /action/arm，再在游戏里点一次『全部领取』"}"#.to_string();
+    }
+    // ids：优先 query，其次缓存
+    let q = parse_query(full_uri, "ids");
+    let ids: Vec<i32> = if q.is_empty() {
+        MR_IDS.lock().map(|v| v.clone()).unwrap_or_default()
+    } else {
+        q.split(',').filter_map(|x| x.trim().parse::<i32>().ok()).collect()
+    };
+    if ids.is_empty() {
+        return r#"{"ok":false,"error":"no_ids","hint":"缓存为空：先在游戏里点一次『全部领取』，或用 ?ids=1,2,3"}"#.to_string();
+    }
+    let obj = format!("0x{:x}", inst);
+    let limit = ids.len().min(50);
+    let mut sent = 0usize;
+    let mut fail = 0usize;
+    for id in ids.iter().take(limit) {
+        let r = unsafe {
+            il2cpp_invoke_instance_method(
+                "MissionViewController",
+                "SendMissionReceiveAPISingle",
+                &obj,
+                *id as i64,
+                0,
+                0,
+                0,
+                0,
+                1,
+            )
+        };
+        if r.contains(""error"") {
+            fail += 1;
+        } else {
+            sent += 1;
+        }
+    }
+    ura_log(
+        2,
+        &format!("action_mission_receive: sent={} fail={} total={}", sent, fail, ids.len()),
+    );
+    format!(
+        r#"{{"ok":{},"sent":{},"failed":{},"requested":{},"limit":50,"note":"逐条调用官方 SendMissionReceiveAPISingle，请求由官方客户端发出"}}"#,
+        fail == 0,
+        sent,
+        fail,
+        ids.len()
     )
 }
