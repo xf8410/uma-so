@@ -25645,7 +25645,7 @@ fn action_mission_receive_guarded(full_uri: &str) -> String {
                 1,
             )
         };
-        if r.contains(""error"") {
+        if r.contains("\"error\"") {
             fail += 1;
         } else {
             sent += 1;
