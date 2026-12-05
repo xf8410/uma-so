@@ -176,6 +176,16 @@ jobs:
             grep -aq -- "$k" "$LIB" || { echo "::error::ci_patch46 注入缺失: $k"; exit 1; }
           done
 
+      # patched: patch48（抓 170B 前缀：hook libnative 的 LZ4 加密入口）
+      - name: 前缀抓取（ci_patch48）
+        run: |
+          set -o pipefail
+          python3 unified/ci_patch48.py 2>&1 | tee /tmp/patch48.txt
+          LIB=hachimi_ura_plugin/src/lib.rs
+          for k in '"/api/prefix",' 'fn px_read' 'fn px_install' 'ci_patch48:'; do
+            grep -aq -- "$k" "$LIB" || { echo "::error::ci_patch48 注入缺失: $k"; exit 1; }
+          done
+
       - name: 顶层同名定义体检（只报告，不阻断）
         run: |
           python3 unified/dup_check.py hachimi_ura_plugin/src/lib.rs 2>&1 | tee /tmp/dup.txt || true
