@@ -9018,7 +9018,7 @@ fn handle_http(mut stream: std::net::TcpStream) {
     } else if path == "/gfx/reset" {
         unsafe { gfx_reset() }
     } else if path == "/wallet" {
-        r#"{"ok":false,"status":"pending_data","note":"needs WorkUserData field offsets from runtime dumpclass"}"#.to_string()
+        unsafe { wallet_read() }
     } else if path == "/hachimi/config" {
         r#"{"ok":false,"status":"pending_data","note":"needs Hachimi config struct layout"}"#.to_string()
     } else if path == "/singletons" {
@@ -18491,6 +18491,100 @@ unsafe fn il2cpp_invoke_instance_method(
 /// /il2cpp/call_static?class=X&method=Y&p0=..&p1=..&p2=..&p3=..&p4=..&n=5
 /// 调用static方法，无需singleton实例
 /// 支持最多5个int参数 + 第5个参数可作为指针(null=0)
+// ============================================================
+// ★ launcher-endpoints: /wallet 钱包读取（runtime/ 实测偏移 v3.30.2）
+// 链：WorkDataManager 单例 → +0x10 UserData → +0x50 CarrotStone(+0x10 ChargeCoin/+0x24 FreeCoin)
+//     +0x58 TrainerPoint(+0x10 lastTp/+0x50 MaxTp) +0x60 RacePoint(+0x10 lastRp/+0x50 MaxRp)
+//     +0xd0 Fan(ObscuredULong)；coin：+0x48 ItemData → +0x10 _dataDic → ItemData(+0x18 itemId/+0x30 itemNum)
+// ObscuredInt 20B: key^hidden；ObscuredLong 32B: key(8)^hidden(8)
+// 全部经 safe_read(process_vm_readv) 读取，非法地址返回 None，不解引用野指针。
+// ============================================================
+unsafe fn wlt_rd(addr: usize, buf: &mut [u8]) -> bool {
+    addr >= 0x10000 && safe_read(addr as u64, buf) == buf.len() as isize
+}
+fn wlt_obsc_int(base: usize, off: usize) -> Option<i32> {
+    let mut b = [0u8; 8];
+    if !unsafe { wlt_rd(base + off, &mut b) } { return None; }
+    let key = i32::from_ne_bytes(b[0..4].try_into().ok()?);
+    let hidden = i32::from_ne_bytes(b[4..8].try_into().ok()?);
+    Some(key ^ hidden)
+}
+fn wlt_obsc_long(base: usize, off: usize) -> Option<i64> {
+    let mut b = [0u8; 16];
+    if !unsafe { wlt_rd(base + off, &mut b) } { return None; }
+    let key = i64::from_ne_bytes(b[0..8].try_into().ok()?);
+    let hidden = i64::from_ne_bytes(b[8..16].try_into().ok()?);
+    Some(key ^ hidden)
+}
+fn wlt_i32(base: usize, off: usize) -> Option<i32> {
+    let mut b = [0u8; 4];
+    if !unsafe { wlt_rd(base + off, &mut b) } { return None; }
+    Some(i32::from_ne_bytes(b))
+}
+fn wlt_ptr(base: usize, off: usize) -> usize {
+    let mut b = [0u8; 8];
+    if !unsafe { wlt_rd(base + off, &mut b) } { return 0; }
+    usize::from_ne_bytes(b)
+}
+unsafe fn wallet_read() -> String {
+    if API.is_null() { return r#"{"error":"api_null"}"#.to_string(); }
+    if !GAME_INITIALIZED.load(Ordering::Relaxed) {
+        return r#"{"error":"game_not_initialized"}"#.to_string();
+    }
+    let image = get_image();
+    if image.is_null() { return r#"{"error":"image_null"}"#.to_string(); }
+    let class = find_class_by_short_name(image, "WorkDataManager");
+    if class.is_null() { return r#"{"error":"wdm_class_not_found"}"#.to_string(); }
+    let get_inst = match (*API).il2cpp_get_singleton_like_instance_fn { Some(f)=>f, None=>return r#"{"error":"no_singleton_fn"}"#.to_string() };
+    let wdm = get_inst(class) as usize;
+    if wdm == 0 { return r#"{"error":"wdm_instance_null"}"#.to_string(); }
+    let ud = wlt_ptr(wdm, 0x10);
+    if ud == 0 { return r#"{"error":"userdata_null"}"#.to_string(); }
+    let cs = wlt_ptr(ud, 0x50);
+    let tp = wlt_ptr(ud, 0x58);
+    let rp = wlt_ptr(ud, 0x60);
+    let paid = if cs!=0 { wlt_obsc_int(cs, 0x10) } else { None };
+    let free = if cs!=0 { wlt_obsc_int(cs, 0x24) } else { None };
+    let tp_cur = if tp!=0 { wlt_obsc_int(tp, 0x10) } else { None };
+    let tp_max = if tp!=0 { wlt_i32(tp, 0x50) } else { None };
+    let rp_cur = if rp!=0 { wlt_obsc_int(rp, 0x10) } else { None };
+    let rp_max = if rp!=0 { wlt_i32(rp, 0x50) } else { None };
+    let fan = wlt_obsc_long(ud, 0xd0);
+    // coin：遍历 ItemData._dataDic，输出全部持有项（id:num），金币 id 由 mdb item 表对照后锁定
+    let mut items: Vec<String> = Vec::new();
+    let wid = wlt_ptr(wdm, 0x48);
+    if wid != 0 {
+        let dic = wlt_ptr(wid, 0x10);
+        if dic != 0 {
+            let count = wlt_i32(dic, 0x20).unwrap_or(0);
+            let entries = wlt_ptr(dic, 0x18);
+            if count > 0 && count < 4096 && entries != 0 {
+                let cap = wlt_ptr(entries, 0x18);
+                let base = entries + 0x20;
+                let mut found = 0;
+                for i in 0..cap.min(4096) {
+                    let ea = base + i * 24;
+                    let hash = match wlt_i32(ea, 0) { Some(h)=>h, None=>break };
+                    if hash < 0 { continue; }
+                    let key = match wlt_i32(ea, 8) { Some(k)=>k, None=>continue };
+                    let val = wlt_ptr(ea, 16);
+                    if val == 0 { continue; }
+                    let num = wlt_obsc_long(val, 0x30);
+                    if let Some(n) = num {
+                        items.push(format!("\"{}\":{}", key, n));
+                    }
+                    found += 1;
+                    if found >= count { break; }
+                }
+            }
+        }
+    }
+    fn j32(v: Option<i32>) -> String { match v { Some(x)=>x.to_string(), None=>"null".into() } }
+    fn j64(v: Option<i64>) -> String { match v { Some(x)=>x.to_string(), None=>"null".into() } }
+    format!(r#"{{"ok":true,"paid_stone":{},"free_stone":{},"tp":{},"tp_max":{},"rp":{},"rp_max":{},"fan":{},"items":{{{}}},"coin_note":"gold item_id pending mdb item table lookup"}}"#,
+        j32(paid), j32(free), j32(tp_cur), j32(tp_max), j32(rp_cur), j32(rp_max), j64(fan), items.join(","))
+}
+
 // ============================================================
 // ★ launcher-endpoints: /gfx 画质读/写/还原（表现层，主线程泵）
 // 写操作经 il2cpp_schedule_on_thread 投递到主线程，只动 int 静态字段。
