@@ -25337,9 +25337,18 @@ unsafe fn wallet_json() -> String {
     if cls.is_null() {
         return r#"{"error":"class_not_found","name":"WorkUserData"}"#.to_string();
     }
-    let inst = get_singleton(cls);
+    // WorkUserData 不是单例：由 WorkDataManager.<UserData> (+0x10) 持有
+    let holder_cls = find_class_by_short_name(image, "WorkDataManager");
+    if holder_cls.is_null() {
+        return r#"{"error":"class_not_found","name":"WorkDataManager"}"#.to_string();
+    }
+    let holder = get_singleton(holder_cls);
+    if holder.is_null() {
+        return r#"{"error":"instance_null","name":"WorkDataManager"}"#.to_string();
+    }
+    let inst = read_field_value(holder_cls, holder, "<UserData>k__BackingField") as *const c_void;
     if inst.is_null() {
-        return r#"{"error":"instance_null","hint":"WorkUserData singleton 未就绪"}"#.to_string();
+        return r#"{"error":"userdata_null","hint":"WorkDataManager.UserData 为空"}"#.to_string();
     }
     let stone = read_field_value(cls, inst, "<CarrotStone>k__BackingField") as *const c_void;
     let tp = read_field_value(cls, inst, "<TrainerPoint>k__BackingField") as *const c_void;
