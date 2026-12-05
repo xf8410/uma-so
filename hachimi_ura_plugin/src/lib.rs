@@ -18757,10 +18757,12 @@ fn action_mission_receive_guarded(full_uri: &str) -> String {
             sent += 1;
         }
     }
-    ura_log(
-        2,
-        &format!("action_mission_receive: sent={} fail={} total={}", sent, fail, ids.len()),
-    );
+    unsafe {
+        ura_log(
+            2,
+            &format!("action_mission_receive: sent={} fail={} total={}", sent, fail, ids.len()),
+        );
+    }
     format!(
         r#"{{"ok":{},"sent":{},"failed":{},"requested":{},"limit":50,"note":"逐条调用官方 SendMissionReceiveAPISingle，请求由官方客户端发出"}}"#,
         fail == 0,
