@@ -234,6 +234,9 @@ struct Api {
     il2cpp_get_field_value_fn:
         Option<unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void)>,
     il2cpp_get_static_field_value_fn: Option<unsafe extern "C" fn(*const c_void, *mut c_void)>,
+    il2cpp_set_static_field_value_fn: Option<unsafe extern "C" fn(*const c_void, *mut c_void)>,
+    il2cpp_get_main_thread_fn: Option<unsafe extern "C" fn() -> *mut c_void>,
+    il2cpp_schedule_on_thread_fn: Option<unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn())>,
     il2cpp_resolve_symbol_fn: Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
     il2cpp_get_singleton_like_instance_fn:
         Option<unsafe extern "C" fn(*mut c_void) -> *const c_void>,
@@ -9001,11 +9004,23 @@ fn handle_http(mut stream: std::net::TcpStream) {
             .join(",");
         format!("{{\"ok\":true,\"count\":{},\"texts\":[{}]}}", v.len(), body)
     } else if path == "/status" {
+        let gi = GAME_INITIALIZED.load(Ordering::Relaxed);
+        let hr = HTTP_RUNNING.load(Ordering::Relaxed);
+        let phase = if !hr { "offline" } else if !gi { "boot" } else { "ready" };
         format!(
-            r#"{{"game_initialized":{},"http_running":{}}}"#,
-            GAME_INITIALIZED.load(Ordering::Relaxed),
-            HTTP_RUNNING.load(Ordering::Relaxed)
+            r#"{{"game_initialized":{},"http_running":{},"phase":"{}"}}"#,
+            gi, hr, phase
         )
+    } else if path == "/gfx" {
+        unsafe { gfx_read() }
+    } else if path.starts_with("/gfx/set") {
+        unsafe { gfx_set(&full_uri) }
+    } else if path == "/gfx/reset" {
+        unsafe { gfx_reset() }
+    } else if path == "/wallet" {
+        r#"{"ok":false,"status":"pending_data","note":"needs WorkUserData field offsets from runtime dumpclass"}"#.to_string()
+    } else if path == "/hachimi/config" {
+        r#"{"ok":false,"status":"pending_data","note":"needs Hachimi config struct layout"}"#.to_string()
     } else if path == "/singletons" {
         unsafe { find_all_singletons() }
     } else if path.starts_with("/find_method") {
@@ -13625,6 +13640,18 @@ unsafe fn resolve_api(get_api: extern "C" fn(*const c_char) -> *mut c_void) -> A
         il2cpp_get_static_field_value_fn: try_api!(
             "il2cpp_get_static_field_value",
             unsafe extern "C" fn(*const c_void, *mut c_void)
+        ),
+        il2cpp_set_static_field_value_fn: try_api!(
+            "il2cpp_set_static_field_value",
+            unsafe extern "C" fn(*const c_void, *mut c_void)
+        ),
+        il2cpp_get_main_thread_fn: try_api!(
+            "il2cpp_get_main_thread",
+            unsafe extern "C" fn() -> *mut c_void
+        ),
+        il2cpp_schedule_on_thread_fn: try_api!(
+            "il2cpp_schedule_on_thread",
+            unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn())
         ),
         il2cpp_resolve_symbol_fn: try_api!(
             "il2cpp_resolve_symbol",
@@ -18464,6 +18491,104 @@ unsafe fn il2cpp_invoke_instance_method(
 /// /il2cpp/call_static?class=X&method=Y&p0=..&p1=..&p2=..&p3=..&p4=..&n=5
 /// 调用static方法，无需singleton实例
 /// 支持最多5个int参数 + 第5个参数可作为指针(null=0)
+// ============================================================
+// ★ launcher-endpoints: /gfx 画质读/写/还原（表现层，主线程泵）
+// 写操作经 il2cpp_schedule_on_thread 投递到主线程，只动 int 静态字段。
+// ============================================================
+static GFX_WRITES: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
+static GFX_ORIGINAL: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
+
+extern "C" fn gfx_apply_cb() {
+    unsafe {
+        if API.is_null() { return; }
+        let set = match (*API).il2cpp_set_static_field_value_fn { Some(f) => f, None => return };
+        let mut q = match GFX_WRITES.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+        for (field, val) in q.drain(..) {
+            let mut v = val;
+            set(field as *const c_void, &mut v as *mut i32 as *mut c_void);
+        }
+    }
+}
+
+unsafe fn gfx_field(class_name: &str, field_name: &str) -> Option<*mut c_void> {
+    let image = get_image();
+    if image.is_null() { return None; }
+    let class = find_class_by_short_name(image, class_name);
+    if class.is_null() { return None; }
+    let get_field = (*API).il2cpp_get_field_from_name_fn?;
+    let f = get_field(class, to_cstr(field_name).as_ptr());
+    if f.is_null() { None } else { Some(f) }
+}
+
+unsafe fn gfx_read_int(class_name: &str, field_name: &str) -> Option<i32> {
+    let f = gfx_field(class_name, field_name)?;
+    let get = (*API).il2cpp_get_static_field_value_fn?;
+    let mut v: i32 = 0;
+    get(f, &mut v as *mut i32 as *mut c_void);
+    Some(v)
+}
+
+unsafe fn gfx_read() -> String {
+    if API.is_null() { return r#"{"error":"api_null"}"#.to_string(); }
+    let fps = gfx_read_int("Application", "targetFrameRate");
+    let vsync = gfx_read_int("QualitySettings", "vSyncCount");
+    let mipmap = gfx_read_int("QualitySettings", "globalTextureMipmapLimit");
+    fn j(v: Option<i32>) -> String { match v { Some(x)=>x.to_string(), None=>"null".to_string() } }
+    format!(r#"{{"ok":true,"targetFrameRate":{},"vSyncCount":{},"globalTextureMipmapLimit":{},"writable":{}}}"#,
+        j(fps), j(vsync), j(mipmap),
+        (*API).il2cpp_set_static_field_value_fn.is_some() && (*API).il2cpp_schedule_on_thread_fn.is_some())
+}
+
+unsafe fn gfx_queue(class_name: &str, field_name: &str, value: i32, save_orig: bool) -> bool {
+    let f = match gfx_field(class_name, field_name) { Some(f)=>f, None=>return false };
+    if save_orig {
+        if let Some(cur) = gfx_read_int(class_name, field_name) {
+            if let Ok(mut o) = GFX_ORIGINAL.lock() { o.push((f as usize, cur)); }
+        }
+    }
+    if let Ok(mut q) = GFX_WRITES.lock() { q.push((f as usize, value)); }
+    true
+}
+
+unsafe fn gfx_flush() -> bool {
+    let sched = match (*API).il2cpp_schedule_on_thread_fn { Some(f)=>f, None=>return false };
+    let get_main = match (*API).il2cpp_get_main_thread_fn { Some(f)=>f, None=>return false };
+    let main = get_main();
+    if main.is_null() { return false; }
+    sched(main, gfx_apply_cb);
+    true
+}
+
+unsafe fn gfx_set(uri: &str) -> String {
+    if API.is_null() { return r#"{"error":"api_null"}"#.to_string(); }
+    if !GAME_INITIALIZED.load(Ordering::Relaxed) {
+        return r#"{"error":"game_not_initialized","note":"read-only until ready"}"#.to_string();
+    }
+    if (*API).il2cpp_set_static_field_value_fn.is_none() || (*API).il2cpp_schedule_on_thread_fn.is_none() {
+        return r#"{"error":"write_api_unavailable","note":"Hachimi vtable lacks set_static_field_value/schedule_on_thread"}"#.to_string();
+    }
+    let mut applied: Vec<&str> = Vec::new();
+    let fps = parse_query(uri, "fps");
+    if !fps.is_empty() { if let Ok(v)=fps.parse::<i32>() { if gfx_queue("Application","targetFrameRate",v,true) { applied.push("targetFrameRate"); } } }
+    let vs = parse_query(uri, "vsync");
+    if !vs.is_empty() { if let Ok(v)=vs.parse::<i32>() { if gfx_queue("QualitySettings","vSyncCount",v,true) { applied.push("vSyncCount"); } } }
+    let mm = parse_query(uri, "mipmap");
+    if !mm.is_empty() { if let Ok(v)=mm.parse::<i32>() { if gfx_queue("QualitySettings","globalTextureMipmapLimit",v,true) { applied.push("globalTextureMipmapLimit"); } } }
+    if applied.is_empty() { return r#"{"error":"no_valid_param","usage":"/gfx/set?fps=60&vsync=0&mipmap=1"}"#.to_string(); }
+    let ok = gfx_flush();
+    format!(r#"{{"ok":{},"queued":[{}],"note":"applied on main thread"}}"#, ok,
+        applied.iter().map(|s| format!("\"{}\"", s)).collect::<Vec<_>>().join(","))
+}
+
+unsafe fn gfx_reset() -> String {
+    if API.is_null() { return r#"{"error":"api_null"}"#.to_string(); }
+    let orig: Vec<(usize,i32)> = match GFX_ORIGINAL.lock() { Ok(mut o)=>o.drain(..).collect(), Err(p)=>p.into_inner().drain(..).collect() };
+    if orig.is_empty() { return r#"{"ok":true,"restored":0}"#.to_string(); }
+    if let Ok(mut q) = GFX_WRITES.lock() { for (f,v) in &orig { q.push((*f,*v)); } }
+    let ok = gfx_flush();
+    format!(r#"{{"ok":{},"restored":{}}}"#, ok, orig.len())
+}
+
 unsafe fn il2cpp_call_static_method(
     class_name: &str,
     method_name: &str,
