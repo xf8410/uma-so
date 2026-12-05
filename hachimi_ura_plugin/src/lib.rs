@@ -71,6 +71,7 @@ const ENDPOINTS: &[&str] = &[
     "/debug/download_table",
     "/debug/dump",
     "/debug/dumpclass",
+    "/debug/dumpclasses",
     "/debug/event_reward_targets",
     "/debug/file_dl",
     "/debug/file_range_hex",
@@ -180,6 +181,7 @@ const ENDPOINTS: &[&str] = &[
     "/skilldata",
     "/status",
     "/summary",
+    "/wallet",
     "/tables",
     "/training/result",
     "/update",
@@ -9054,6 +9056,10 @@ fn handle_http(mut stream: std::net::TcpStream) {
                 }
             }
         }
+    } else if path == "/wallet" {
+        wallet_json_guarded()
+    } else if path.starts_with("/debug/dumpclasses") {
+        dumpclasses_guarded(&full_uri)
     } else if path == "/summary" {
         read_summary()
     } else if path == "/debug/turn_probe" {
@@ -9994,7 +10000,7 @@ fn handle_http(mut stream: std::net::TcpStream) {
         } else {
             ""
         };
-        unsafe { debug_dumpclass(class_name) }
+        dumpclass_guarded(class_name)
     } else if path == "/debug/storydata" {
         // v3.22.35: Discover all DataSet getters, find story/event related arrays
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -25257,5 +25263,109 @@ unsafe fn il2cpp_dump_all_methods(letter: &str) -> String {
         total_methods,
         json_escape(&filter_letter),
         all_classes.join(",")
+    )
+}
+
+
+// ============================================================
+// v3.30.1 (2026-12-06) 新增：/wallet · /debug/dumpclasses · 单飞守卫
+// 说明：所有 /debug/* 走 READ_MUTEX.try_lock()，同一刻只允许一个，
+//       抢不到直接 503 语义返回 busy，避免 HTTP 线程并发堆活把主线程拖死。
+// ============================================================
+
+fn guard_busy_json() -> String {
+    r#"{"error":"busy","hint":"another /debug/* is running, retry later"}"#.to_string()
+}
+
+fn dumpclass_guarded(class_name: &str) -> String {
+    let _g = match READ_MUTEX.try_lock() {
+        Ok(g) => g,
+        Err(_) => return guard_busy_json(),
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { debug_dumpclass(class_name) }))
+        .unwrap_or_else(|_| r#"{"error":"dumpclass_panic"}"#.to_string())
+}
+
+fn dumpclasses_guarded(full_uri: &str) -> String {
+    let names = parse_query(full_uri, "names");
+    if names.is_empty() {
+        return r#"{"error":"missing ?names= parameter","hint":"/debug/dumpclasses?names=A,B,C"}"#.to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in names.split(',') {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let _g = match READ_MUTEX.try_lock() {
+            Ok(g) => g,
+            Err(_) => return guard_busy_json(),
+        };
+        let js = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            debug_dumpclass(name)
+        }))
+        .unwrap_or_else(|_| r#"{"error":"dumpclass_panic"}"#.to_string());
+        drop(_g);
+        out.push(format!(r#"{{"name":"{}","result":{}}}"#, json_escape(name), js));
+    }
+    format!(r#"{{"count":{},"results":[{}]}}"#, out.len(), out.join(","))
+}
+
+fn wallet_json_guarded() -> String {
+    let _g = match READ_MUTEX.try_lock() {
+        Ok(g) => g,
+        Err(_) => return guard_busy_json(),
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { wallet_json() }))
+        .unwrap_or_else(|_| r#"{"error":"wallet_panic"}"#.to_string())
+}
+
+/// 钱包读数：偏移来自 2026-12-06 的 /debug/dumpclass 实测
+///   WorkUserData +0x50 CarrotStone  → ChargeCoin +0x10 / FreeCoin +0x24 (ObscuredInt, key^hidden)
+///   WorkUserData +0x58 TrainerPoint → _lastUpdatedTp +0x10 / MaxTp +0x50 (Int32)
+///   WorkUserData +0x60 RacePoint    → _lastUpdatedRp +0x10 / MaxRp +0x50 (Int32)
+///   WorkUserData +0xd0 Fan          → ObscuredULong（这里只取低 32 位）
+unsafe fn wallet_json() -> String {
+    if API.is_null() {
+        return r#"{"error":"api_null"}"#.to_string();
+    }
+    let image = get_image();
+    if image.is_null() {
+        return r#"{"error":"image_null"}"#.to_string();
+    }
+    let cls = find_class_by_short_name(image, "WorkUserData");
+    if cls.is_null() {
+        return r#"{"error":"class_not_found","name":"WorkUserData"}"#.to_string();
+    }
+    let inst = get_singleton(cls);
+    if inst.is_null() {
+        return r#"{"error":"instance_null","hint":"WorkUserData singleton 未就绪"}"#.to_string();
+    }
+    let stone = read_field_value(cls, inst, "<CarrotStone>k__BackingField") as *const c_void;
+    let tp = read_field_value(cls, inst, "<TrainerPoint>k__BackingField") as *const c_void;
+    let rp = read_field_value(cls, inst, "<RacePoint>k__BackingField") as *const c_void;
+
+    let (paid, free) = if stone.is_null() {
+        (-1, -1)
+    } else {
+        (read_obscured_int_at(stone, 0x10), read_obscured_int_at(stone, 0x24))
+    };
+    let tp_last = if tp.is_null() { -1 } else { read_obscured_int_at(tp, 0x10) };
+    let rp_last = if rp.is_null() { -1 } else { read_obscured_int_at(rp, 0x10) };
+    let tp_max = if tp.is_null() {
+        -1
+    } else {
+        std::ptr::read_unaligned::<i32>((tp as *const u8).add(0x50) as *const i32)
+    };
+    let rp_max = if rp.is_null() {
+        -1
+    } else {
+        std::ptr::read_unaligned::<i32>((rp as *const u8).add(0x50) as *const i32)
+    };
+    let fan = read_obscured_int_at(inst, 0xd0);
+
+    format!(
+        r#"{{"ok":true,"paid_stone":{},"free_stone":{},"tp":{},"tp_max":{},"rp":{},"rp_max":{},"fan_low32":{},"coin":null,"note":"coin 未定位；其余偏移来自 2026-12-06 dumpclass 实测"}}"#,
+        paid, free, tp_last, tp_max, rp_last, rp_max, fan
     )
 }
