@@ -18581,7 +18581,7 @@ unsafe fn wallet_read() -> String {
     }
     fn j32(v: Option<i32>) -> String { match v { Some(x)=>x.to_string(), None=>"null".into() } }
     fn j64(v: Option<i64>) -> String { match v { Some(x)=>x.to_string(), None=>"null".into() } }
-    format!(r#"{{"ok":true,"paid_stone":{},"free_stone":{},"tp":{},"tp_max":{},"rp":{},"rp_max":{},"fan":{},"items":{{{}}},"coin_note":"gold item_id pending mdb item table lookup"}}"#,
+    format!(r#"{{"ok":true,"paid_stone":{},"free_stone":{},"tp":{},"tp_max":{},"rp":{},"rp_max":{},"fan_account":{},"items":{{{}}},"fan_note":"account cumulative (WorkUserData.Fan); per-run fans = /summary chara.fan_count (WorkSingleModeCharaData._fanCount@0x3e4)","coin_note":"gold item_id pending mdb item table lookup"}}"#,
         j32(paid), j32(free), j32(tp_cur), j32(tp_max), j32(rp_cur), j32(rp_max), j64(fan), items.join(","))
 }
 
