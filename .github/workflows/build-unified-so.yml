@@ -166,6 +166,16 @@ jobs:
             grep -aq -- "$k" "$LIB" || { echo "::error::ci_patch45 注入缺失: $k"; exit 1; }
           done
 
+      # patched: patch46（发包：/net/send 哑管道，需 net_send.flag）
+      - name: 发包通道（ci_patch46）
+        run: |
+          set -o pipefail
+          python3 unified/ci_patch46.py 2>&1 | tee /tmp/patch46.txt
+          LIB=hachimi_ura_plugin/src/lib.rs
+          for k in '"/net/send",' 'fn net_send_query' 'net_send.flag'; do
+            grep -aq -- "$k" "$LIB" || { echo "::error::ci_patch46 注入缺失: $k"; exit 1; }
+          done
+
       - name: 顶层同名定义体检（只报告，不阻断）
         run: |
           python3 unified/dup_check.py hachimi_ura_plugin/src/lib.rs 2>&1 | tee /tmp/dup.txt || true
@@ -243,7 +253,7 @@ jobs:
           sha256sum "$SO" | tee /tmp/sha.txt
           mkdir -p dist
           cp "$SO" dist/libhachimi_ura-unified-v${PKG_VERSION}-arm64.so
-          for f in gates.txt chain-apply.txt patch42.txt patch43.txt patch44.txt patch45.txt orphans.txt dup.txt; do cp "/tmp/$f" dist/ 2>/dev/null || true; done
+          for f in gates.txt chain-apply.txt patch42.txt patch43.txt patch44.txt patch45.txt patch46.txt orphans.txt dup.txt; do cp "/tmp/$f" dist/ 2>/dev/null || true; done
           cp /tmp/gates.json dist/GATES.json 2>/dev/null || true
           cp unified/.festa/report.md dist/FESTA_REPORT.md 2>/dev/null || true
 
