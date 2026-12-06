@@ -74,6 +74,7 @@ const ENDPOINTS: &[&str] = &[
     "/debug/download_table",
     "/debug/dump",
     "/debug/dumpclass",
+    "/debug/sub",
     "/debug/event_reward_targets",
     "/debug/file_dl",
     "/debug/file_range_hex",
@@ -9020,6 +9021,8 @@ fn handle_http(mut stream: std::net::TcpStream) {
         unsafe { gfx_set(&full_uri) }
     } else if path == "/gfx/reset" {
         unsafe { gfx_reset() }
+    } else if path.starts_with("/debug/sub") {
+        sub_dump_guarded(&full_uri)
     } else if path == "/action/status" {
         action_status_guarded()
     } else if path == "/action/arm" {
@@ -18771,6 +18774,65 @@ fn action_mission_receive_guarded(full_uri: &str) -> String {
         ids.len()
     )
 }
+
+// ============================================================
+// v3.30.5 (2026-12-06): /debug/sub —— 从任意持有者字段往下钻
+// 解决 /il2cpp/tree 只能处理单例的限制（WorkItemData 等都不是单例）
+// 用法：/debug/sub?class=WorkDataManager&field=<ItemData>k__BackingField&depth=2
+// ============================================================
+
+fn sub_dump_guarded(full_uri: &str) -> String {
+    let _g = match READ_MUTEX.try_lock() {
+        Ok(g) => g,
+        Err(_) => return r#"{"error":"busy","hint":"another /debug/* is running"}"#.to_string(),
+    };
+    let cls_name = parse_query(full_uri, "class");
+    let field = parse_query(full_uri, "field");
+    let depth: usize = parse_query(full_uri, "depth").parse::<usize>().unwrap_or(2);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        sub_dump(&cls_name, &field, depth)
+    }))
+    .unwrap_or_else(|_| r#"{"error":"sub_panic"}"#.to_string())
+}
+
+unsafe fn sub_dump(cls_name: &str, field: &str, depth: usize) -> String {
+    if cls_name.is_empty() || field.is_empty() {
+        return r#"{"error":"need ?class=<holder>&field=<FieldName>&depth=N"}"#.to_string();
+    }
+    if API.is_null() {
+        return r#"{"error":"api_null"}"#.to_string();
+    }
+    let image = get_image();
+    if image.is_null() {
+        return r#"{"error":"image_null"}"#.to_string();
+    }
+    let holder_cls = find_class_by_short_name(image, cls_name);
+    if holder_cls.is_null() {
+        return format!(r#"{{"error":"class_not_found","name":"{}"}}"#, cls_name);
+    }
+    let holder = get_singleton(holder_cls);
+    if holder.is_null() {
+        return format!(r#"{{"error":"singleton_null","class":"{}","hint":"holder 必须是单例；非单例请从 WorkDataManager 起跳"}}"#, cls_name);
+    }
+    let ptr = read_field_value(holder_cls, holder, field) as *const c_void;
+    if ptr.is_null() {
+        return format!(r#"{{"error":"field_null","class":"{}","field":"{}"}}"#, cls_name, field);
+    }
+    let obj_cls = std::ptr::read_unaligned::<*mut c_void>(ptr as *const *mut c_void);
+    let obj_cls_name = if obj_cls.is_null() { String::from("?") } else { get_class_name_from_pointer(obj_cls) };
+    let d = depth.clamp(1, 4);
+    let visited = std::collections::HashSet::new();
+    let tree = if obj_cls.is_null() {
+        "null".to_string()
+    } else {
+        il2cpp_dump_recursive(ptr, obj_cls, d, &visited)
+    };
+    format!(
+        r#"{{"class":"{}","field":"{}","holder":"0x{:x}","ptr":"0x{:x}","obj_class":"{}","depth":{},"tree":{}}}"#,
+        json_escape(cls_name), json_escape(field), holder as usize, ptr as usize, json_escape(&obj_cls_name), d, tree
+    )
+}
+
 
 // ============================================================
 // ★ launcher-endpoints: /gfx 画质读/写/还原（表现层，主线程泵）
