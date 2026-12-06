@@ -18779,6 +18779,11 @@ fn action_mission_receive_guarded(full_uri: &str) -> String {
 }
 
 // ============================================================
+/// 单飞守卫的统一 busy 响应（供 dumpclasses 等复用）。
+fn guard_busy_json() -> String {
+    r#"{"error":"busy","hint":"another /debug/* is running, retry later"}"#.to_string()
+}
+
 /// 批量类转储：/debug/dumpclasses?names=A,B,C —— 串行转储多个类，单个请求返回数组。
 /// 复用 debug_dumpclass，逐类 try_lock 单飞守卫；抢不到立即返回 busy。
 fn dumpclasses_guarded(full_uri: &str) -> String {
