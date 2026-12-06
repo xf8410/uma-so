@@ -76,6 +76,8 @@ const ENDPOINTS: &[&str] = &[
     "/debug/dumpclass",
     "/debug/dumpclasses",
     "/debug/sub",
+    "/debug/session",
+    "/debug/device",
     "/debug/dict",
     "/debug/missions",
     "/debug/obscured",
@@ -9025,6 +9027,10 @@ fn handle_http(mut stream: std::net::TcpStream) {
         unsafe { gfx_set(&full_uri) }
     } else if path == "/gfx/reset" {
         unsafe { gfx_reset() }
+    } else if path == "/debug/session" {
+        session_guarded()
+    } else if path == "/debug/device" {
+        device_guarded()
     } else if path.starts_with("/debug/sub") {
         sub_dump_guarded(&full_uri)
     } else if path.starts_with("/debug/dict") {
@@ -18819,6 +18825,72 @@ fn dumpclasses_guarded(full_uri: &str) -> String {
     }
     format!(r#"{{"count":{},"results":[{}]}}"#, out.len(), out.join(","))
 }
+
+// ============================================================
+// v3.30.8: /debug/session · /debug/device —— 会话导出（服务"会话导入"路线）
+// 目的：官方登录一次，自研客户端直接用这份会话跑业务请求，不再碰 OAuth。
+// 数据来源：sniff metadata 里最近一次请求头（ViewerID / SID / APP-VER / RES-VER）。
+// 只读，无副作用；拿不到就是 null，不猜。
+// ============================================================
+
+fn session_guarded() -> String {
+    let _g = match READ_MUTEX.try_lock() {
+        Ok(g) => g,
+        Err(_) => return guard_busy_json(),
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { session_read() }))
+        .unwrap_or_else(|_| r#"{"error":"session_panic"}"#.to_string())
+}
+
+unsafe fn session_read() -> String {
+    let mut viewer: Option<String> = None;
+    let mut sid: Option<String> = None;
+    let mut appver: Option<String> = None;
+    let mut resver: Option<String> = None;
+    let mut path_hint: Option<String> = None;
+
+    for m in SNIFF_METADATA.iter().rev() {
+        for (k, v) in m.headers.iter() {
+            let kl = k.trim().to_ascii_lowercase();
+            match kl.as_str() {
+                "viewerid" | "viewer_id" if viewer.is_none() => viewer = Some(v.clone()),
+                "sid" if sid.is_none() => sid = Some(v.clone()),
+                "app-ver" | "app_ver" if appver.is_none() => appver = Some(v.clone()),
+                "res-ver" | "res_ver" if resver.is_none() => resver = Some(v.clone()),
+                _ => {}
+            }
+        }
+        if path_hint.is_none() {
+            path_hint = Some(m.path.clone());
+        }
+        if viewer.is_some() && sid.is_some() && appver.is_some() && resver.is_some() {
+            break;
+        }
+    }
+
+    let json_opt = |o: &Option<String>| match o {
+        Some(s) => format!("\"{}\"", json_escape(s)),
+        None => "null".to_string(),
+    };
+
+    if viewer.is_none() && sid.is_none() {
+        return r#"{"ok":false,"error":"no_session","hint":"先在游戏里做一次操作（任意会发请求的界面），再调本端点"}"#.to_string();
+    }
+
+    format!(
+        r#"{{"ok":true,"viewer_id":{},"sid":{},"app_ver":{},"res_ver":{},"last_path":{},"tail20":null,"device":{{"device":2,"device_subtype":1,"locale":"JPN"}},"note":"viewer_id/sid/app_ver/res_ver 来自最近一次真实请求头；tail20 需从信封钩子补，暂为 null"}}"#,
+        json_opt(&viewer),
+        json_opt(&sid),
+        json_opt(&appver),
+        json_opt(&resver),
+        json_opt(&path_hint)
+    )
+}
+
+fn device_guarded() -> String {
+    r#"{"ok":true,"device":2,"device_subtype":1,"locale":"JPN","carrier":"","note":"只给平台级默认值；device_id/device_name/graphics_device_name/ip/platform_os_version 请用设备真实值，伪造会与官方客户端不一致"}"#.to_string()
+}
+
 
 // v3.30.5 (2026-12-06): /debug/sub —— 从任意持有者字段往下钻
 // 解决 /il2cpp/tree 只能处理单例的限制（WorkItemData 等都不是单例）
