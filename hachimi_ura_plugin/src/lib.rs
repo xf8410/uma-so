@@ -76,6 +76,9 @@ const ENDPOINTS: &[&str] = &[
     "/debug/dumpclass",
     "/debug/dumpclasses",
     "/debug/sub",
+    "/debug/dict",
+    "/debug/missions",
+    "/debug/obscured",
     "/debug/event_reward_targets",
     "/debug/file_dl",
     "/debug/file_range_hex",
@@ -9024,6 +9027,12 @@ fn handle_http(mut stream: std::net::TcpStream) {
         unsafe { gfx_reset() }
     } else if path.starts_with("/debug/sub") {
         sub_dump_guarded(&full_uri)
+    } else if path.starts_with("/debug/dict") {
+        dict_guarded(&full_uri)
+    } else if path.starts_with("/debug/missions") {
+        missions_guarded(&full_uri)
+    } else if path.starts_with("/debug/obscured") {
+        obscured_guarded(&full_uri)
     } else if path == "/action/status" {
         action_status_guarded()
     } else if path == "/action/arm" {
@@ -18868,6 +18877,175 @@ unsafe fn sub_dump(cls_name: &str, field: &str, depth: usize) -> String {
     )
 }
 
+
+// ============================================================
+// ★ launcher-endpoints v3.30.7: /debug/dict · /debug/missions · /debug/obscured
+// 纯只读，safe_read(process_vm_readv) 护栏，单飞守卫，分页/上限。
+// 字典布局实测：count@0x20 entries@0x18；数组 cap@0x18 数据区@0x20；
+//   entry 24B: hash@0 next@4 key@8 valuePtr@16。
+// 任务元素 WorkMissionData.MissionData: Id(ObscuredInt)@0x10 State@0x24
+//   ExecCount(ObscuredInt)@0x28 MissionType@0x48 ItemId@0x68 ItemNum@0x6c。
+// ObscuredBool: key(byte)@0 hidden(int)@4 → (hidden ^ key) != 0（IsSkipOpen d7^62=181 实证）。
+// ============================================================
+const MISSION_TYPES: &[(&str, i32)] = &[
+    ("None",0),("Daily",1),("Main",3),("Limited",4),("LegendRace",5),("Honor",6),
+    ("Champions",7),("LegendRaceLimited",8),("TrainingChallengeDaily",9),
+    ("ChallengeMatchLimited",10),("ChallengeMatchDaily",11),("TrainingChallengeLimited",12),
+    ("Circle",13),("TeamBuildingDaily",14),("TeamBuildingLimited",15),
+    ("CollectRaidDaily",16),("CollectRaidLimited",17),("Comeback",18),
+];
+fn mission_type_name(v: i32) -> &'static str {
+    for (n, x) in MISSION_TYPES { if *x == v { return n; } }
+    "Unknown"
+}
+fn mission_type_val(s: &str) -> Option<i32> {
+    if let Ok(v) = s.parse::<i32>() { return Some(v); }
+    for (n, x) in MISSION_TYPES { if n.eq_ignore_ascii_case(s) { return Some(*x); } }
+    None
+}
+/// 遍历 Dictionary<int,T>，返回 (key, value_ptr)。上限 max 条。
+fn dict_entries(dic: usize, max: usize) -> Vec<(i32, usize)> {
+    let mut out = Vec::new();
+    if dic == 0 { return out; }
+    let count = wlt_i32(dic, 0x20).unwrap_or(0);
+    let entries = wlt_ptr(dic, 0x18);
+    if count <= 0 || count > 200000 || entries == 0 { return out; }
+    let cap = wlt_ptr(entries, 0x18);
+    let base = entries + 0x20;
+    let mut found = 0;
+    for i in 0..cap.min(200000) {
+        let ea = base + i * 24;
+        let hash = match wlt_i32(ea, 0) { Some(h) => h, None => break };
+        if hash < 0 { continue; }
+        let key = wlt_i32(ea, 8).unwrap_or(0);
+        let val = wlt_ptr(ea, 16);
+        if val != 0 { out.push((key, val)); }
+        found += 1;
+        if found >= count || out.len() >= max { break; }
+    }
+    out
+}
+/// 从单例持有者经 field[+inner] 取到字典指针。
+unsafe fn resolve_dict(cls_name: &str, field: &str, inner: &str) -> Result<usize, String> {
+    let image = get_image();
+    if image.is_null() { return Err("image_null".into()); }
+    let holder_cls = find_class_by_short_name(image, cls_name);
+    if holder_cls.is_null() { return Err(format!("class_not_found:{}", cls_name)); }
+    let holder = get_singleton(holder_cls);
+    if holder.is_null() { return Err(format!("singleton_null:{}", cls_name)); }
+    let p1 = read_field_value(holder_cls, holder, field) as usize;
+    if p1 == 0 { return Err(format!("field_null:{}", field)); }
+    if inner.is_empty() { return Ok(p1); }
+    let c1 = get_class_from_object(p1 as *const c_void);
+    if c1.is_null() { return Err("inner_class_null".into()); }
+    let dic = read_field_value(c1, p1 as *const c_void, inner) as usize;
+    if dic == 0 { return Err(format!("inner_field_null:{}", inner)); }
+    Ok(dic)
+}
+unsafe fn dict_read(uri: &str) -> String {
+    if API.is_null() { return r#"{"error":"api_null"}"#.to_string(); }
+    let cls = parse_query(uri, "class");
+    let field = parse_query(uri, "field");
+    if cls.is_empty() || field.is_empty() {
+        return r#"{"error":"need ?class=<holder>&field=<Field>&inner=<DictField>&limit=&offset="}"#.to_string();
+    }
+    let inner = parse_query(uri, "inner");
+    let limit: usize = parse_query(uri, "limit").parse().unwrap_or(100).clamp(1, 2000);
+    let offset: usize = parse_query(uri, "offset").parse().unwrap_or(0);
+    let dic = match resolve_dict(&cls, &field, &inner) { Ok(d) => d, Err(e) => return format!(r#"{{"error":"{}"}}"#, json_escape(&e)) };
+    let all = dict_entries(dic, offset + limit);
+    let total = all.len();
+    let page: Vec<String> = all.iter().skip(offset).take(limit)
+        .map(|(k, v)| format!(r#"{{"key":{},"ptr":"0x{:x}"}}"#, k, v)).collect();
+    format!(r#"{{"ok":true,"dic":"0x{:x}","returned":{},"offset":{},"limit":{},"entries":[{}]}}"#,
+        dic, page.len(), offset, limit, page.join(","))
+}
+fn dict_guarded(uri: &str) -> String {
+    let _g = match READ_MUTEX.try_lock() { Ok(g) => g, Err(_) => return guard_busy_json() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { dict_read(uri) }))
+        .unwrap_or_else(|_| r#"{"error":"dict_panic"}"#.to_string())
+}
+unsafe fn missions_read(uri: &str) -> String {
+    if API.is_null() { return r#"{"error":"api_null"}"#.to_string(); }
+    let image = get_image();
+    if image.is_null() { return r#"{"error":"image_null"}"#.to_string(); }
+    let wdm_cls = find_class_by_short_name(image, "WorkDataManager");
+    if wdm_cls.is_null() { return r#"{"error":"wdm_class_not_found"}"#.to_string(); }
+    let wdm = get_singleton(wdm_cls);
+    if wdm.is_null() { return r#"{"error":"wdm_null"}"#.to_string(); }
+    let wmd = read_field_value(wdm_cls, wdm, "<MissionData>k__BackingField") as usize;
+    if wmd == 0 { return r#"{"error":"missiondata_null"}"#.to_string(); }
+    let wmd_cls = get_class_from_object(wmd as *const c_void);
+    if wmd_cls.is_null() { return r#"{"error":"wmd_class_null"}"#.to_string(); }
+    let dic = read_field_value(wmd_cls, wmd as *const c_void, "<MissionDict>k__BackingField") as usize;
+    if dic == 0 { return r#"{"error":"missiondict_null"}"#.to_string(); }
+    let type_filter = parse_query(uri, "type");
+    let type_val = if type_filter.is_empty() { None } else { mission_type_val(&type_filter) };
+    if !type_filter.is_empty() && type_val.is_none() {
+        return format!(r#"{{"error":"unknown_type","type":"{}"}}"#, json_escape(&type_filter));
+    }
+    let state_filter: Option<i32> = parse_query(uri, "state").parse().ok();
+    let limit: usize = parse_query(uri, "limit").parse().unwrap_or(200).clamp(1, 4000);
+    let offset: usize = parse_query(uri, "offset").parse().unwrap_or(0);
+    let all = dict_entries(dic, 200000);
+    let mut matched: Vec<String> = Vec::new();
+    let mut total_matched = 0usize;
+    for (_k, v) in &all {
+        let mtype = wlt_i32(*v, 0x48).unwrap_or(-1);
+        let state = wlt_i32(*v, 0x24).unwrap_or(-1);
+        if let Some(tv) = type_val { if mtype != tv { continue; } }
+        if let Some(sv) = state_filter { if state != sv { continue; } }
+        total_matched += 1;
+        if total_matched > offset && matched.len() < limit {
+            let id = wlt_obsc_int(*v, 0x10).unwrap_or(-1);
+            let exec = wlt_obsc_int(*v, 0x28).unwrap_or(-1);
+            let item_id = wlt_i32(*v, 0x68).unwrap_or(-1);
+            let item_num = wlt_i32(*v, 0x6c).unwrap_or(-1);
+            matched.push(format!(r#"{{"id":{},"type":{},"type_name":"{}","state":{},"exec":{},"item_id":{},"item_num":{}}}"#,
+                id, mtype, mission_type_name(mtype), state, exec, item_id, item_num));
+        }
+    }
+    format!(r#"{{"ok":true,"dict_total":{},"matched":{},"offset":{},"limit":{},"missions":[{}]}}"#,
+        all.len(), total_matched, offset, limit, matched.join(","))
+}
+fn missions_guarded(uri: &str) -> String {
+    let _g = match READ_MUTEX.try_lock() { Ok(g) => g, Err(_) => return guard_busy_json() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { missions_read(uri) }))
+        .unwrap_or_else(|_| r#"{"error":"missions_panic"}"#.to_string())
+}
+unsafe fn obscured_read(uri: &str) -> String {
+    let ptr_s = parse_query(uri, "ptr");
+    let ty = parse_query(uri, "type");
+    let ptr = usize::from_str_radix(ptr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+    if ptr == 0 { return r#"{"error":"need ?ptr=0x...&type=bool|int|long"}"#.to_string(); }
+    match ty.as_str() {
+        "int" => {
+            let key = wlt_i32(ptr, 0); let hidden = wlt_i32(ptr, 4);
+            let val = wlt_obsc_int(ptr, 0);
+            format!(r#"{{"ok":true,"type":"int","ptr":"0x{:x}","key":{},"hidden":{},"value":{}}}"#, ptr,
+                key.map(|x|x.to_string()).unwrap_or("null".into()), hidden.map(|x|x.to_string()).unwrap_or("null".into()),
+                val.map(|x|x.to_string()).unwrap_or("null".into()))
+        }
+        "long" => {
+            let val = wlt_obsc_long(ptr, 0);
+            format!(r#"{{"ok":true,"type":"long","ptr":"0x{:x}","value":{}}}"#, ptr,
+                val.map(|x|x.to_string()).unwrap_or("null".into()))
+        }
+        "bool" | "" => {
+            let mut kb = [0u8; 1];
+            let key = if wlt_rd(ptr, &mut kb) { kb[0] as i32 } else { return r#"{"error":"read_key_failed"}"#.to_string(); };
+            let hidden = match wlt_i32(ptr, 4) { Some(h) => h, None => return r#"{"error":"read_hidden_failed"}"#.to_string() };
+            let value = (hidden ^ key) != 0;
+            format!(r#"{{"ok":true,"type":"bool","ptr":"0x{:x}","key":{},"hidden":{},"value":{}}}"#, ptr, key, hidden, value)
+        }
+        _ => r#"{"error":"type must be bool|int|long"}"#.to_string(),
+    }
+}
+fn obscured_guarded(uri: &str) -> String {
+    let _g = match READ_MUTEX.try_lock() { Ok(g) => g, Err(_) => return guard_busy_json() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { obscured_read(uri) }))
+        .unwrap_or_else(|_| r#"{"error":"obscured_panic"}"#.to_string())
+}
 
 // ============================================================
 // ★ launcher-endpoints: /gfx 画质读/写/还原（表现层，主线程泵）
