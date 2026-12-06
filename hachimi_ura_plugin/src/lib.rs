@@ -74,6 +74,7 @@ const ENDPOINTS: &[&str] = &[
     "/debug/download_table",
     "/debug/dump",
     "/debug/dumpclass",
+    "/debug/dumpclasses",
     "/debug/sub",
     "/debug/event_reward_targets",
     "/debug/file_dl",
@@ -10013,6 +10014,8 @@ fn handle_http(mut stream: std::net::TcpStream) {
         .unwrap_or_else(|_| r#"{"error":"ramen_region_select_panic"}"#.to_string())
     } else if path == "/debug/race_random_program_exact" {
         unsafe { debug_race_random_program_exact() }
+    } else if path.starts_with("/debug/dumpclasses") {
+        dumpclasses_guarded(&full_uri)
     } else if path.starts_with("/debug/dumpclass") {
         // v3.22.51: Dump all fields of any IL2CPP class by name
         // Usage: /debug/dumpclass?name=WorkSingleModeData
@@ -18776,6 +18779,33 @@ fn action_mission_receive_guarded(full_uri: &str) -> String {
 }
 
 // ============================================================
+/// 批量类转储：/debug/dumpclasses?names=A,B,C —— 串行转储多个类，单个请求返回数组。
+/// 复用 debug_dumpclass，逐类 try_lock 单飞守卫；抢不到立即返回 busy。
+fn dumpclasses_guarded(full_uri: &str) -> String {
+    let names = parse_query(full_uri, "names");
+    if names.is_empty() {
+        return r#"{"error":"missing ?names= parameter","hint":"/debug/dumpclasses?names=A,B,C"}"#.to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in names.split(',') {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let _g = match READ_MUTEX.try_lock() {
+            Ok(g) => g,
+            Err(_) => return guard_busy_json(),
+        };
+        let js = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            debug_dumpclass(name)
+        }))
+        .unwrap_or_else(|_| r#"{"error":"dumpclass_panic"}"#.to_string());
+        drop(_g);
+        out.push(format!(r#"{{"name":"{}","result":{}}}"#, json_escape(name), js));
+    }
+    format!(r#"{{"count":{},"results":[{}]}}"#, out.len(), out.join(","))
+}
+
 // v3.30.5 (2026-12-06): /debug/sub —— 从任意持有者字段往下钻
 // 解决 /il2cpp/tree 只能处理单例的限制（WorkItemData 等都不是单例）
 // 用法：/debug/sub?class=WorkDataManager&field=<ItemData>k__BackingField&depth=2
