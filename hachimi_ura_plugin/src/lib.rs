@@ -18580,8 +18580,10 @@ unsafe fn wallet_read() -> String {
     let rp_cur = if rp!=0 { wlt_obsc_int(rp, 0x10) } else { None };
     let rp_max = if rp!=0 { wlt_i32(rp, 0x50) } else { None };
     let fan = wlt_obsc_long(ud, 0xd0);
-    // coin：遍历 ItemData._dataDic，输出全部持有项（id:num），金币 id 由 mdb item 表对照后锁定
+    // coin：遍历 ItemData._dataDic，输出全部持有项（id:num）
+    // 金币 = マニー = item_id 59（master.mdb text_data category 23 实证；所有道具 sell_item_id 亦为 59）
     let mut items: Vec<String> = Vec::new();
+    let mut coin: Option<i64> = None;
     let wid = wlt_ptr(wdm, 0x48);
     if wid != 0 {
         let dic = wlt_ptr(wid, 0x10);
@@ -18602,6 +18604,7 @@ unsafe fn wallet_read() -> String {
                     let num = wlt_obsc_long(val, 0x30);
                     if let Some(n) = num {
                         items.push(format!("\"{}\":{}", key, n));
+                        if key == 59 { coin = Some(n); }
                     }
                     found += 1;
                     if found >= count { break; }
@@ -18611,8 +18614,8 @@ unsafe fn wallet_read() -> String {
     }
     fn j32(v: Option<i32>) -> String { match v { Some(x)=>x.to_string(), None=>"null".into() } }
     fn j64(v: Option<i64>) -> String { match v { Some(x)=>x.to_string(), None=>"null".into() } }
-    format!(r#"{{"ok":true,"paid_stone":{},"free_stone":{},"tp":{},"tp_max":{},"rp":{},"rp_max":{},"fan_account":{},"items":{{{}}},"fan_note":"account cumulative (WorkUserData.Fan); per-run fans = /summary chara.fan_count (WorkSingleModeCharaData._fanCount@0x3e4)","coin_note":"gold item_id pending mdb item table lookup"}}"#,
-        j32(paid), j32(free), j32(tp_cur), j32(tp_max), j32(rp_cur), j32(rp_max), j64(fan), items.join(","))
+    format!(r#"{{"ok":true,"paid_stone":{},"free_stone":{},"tp":{},"tp_max":{},"rp":{},"rp_max":{},"fan_account":{},"coin":{},"items":{{{}}},"fan_note":"account cumulative (WorkUserData.Fan); per-run fans = /summary chara.fan_count (WorkSingleModeCharaData._fanCount@0x3e4)","coin_note":"money=item_id 59 (master.mdb text_data cat23)"}}"#,
+        j32(paid), j32(free), j32(tp_cur), j32(tp_max), j32(rp_cur), j32(rp_max), j64(fan), j64(coin), items.join(","))
 }
 
 
