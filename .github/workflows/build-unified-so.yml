@@ -53,6 +53,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
+      # 上游 AI 引擎版本：与 hachimi_ura_plugin/patch_gamedata.py 的 PIN 保持一致
+      # （753b9d6e，2026-12-02；umaai_next 为该 rev 记录的子模块 b2a97bcf）。
+      # 未锁 rev 时 --depth 1 拉上游最新，patch_gamedata 再无声 checkout 回旧版；
+      # 锁 rev 后拉取即定版，校验不过直接红。升 AI 时 PIN 与这里一起改。
+      MATSURI_REV: 753b9d6ed5b8be133f4aaf5dbcd704f4e4610ad9
+      UMAI_NEXT_REV: b2a97bcfd9b3a7ea715aa2b9504875f88e1542db
       FEATURE_FLAG: ${{ inputs.matsuri == 'false' && '' || '--features matsuri' }}
       GATE_MODE: ${{ inputs.gate_mode || 'strict' }}
       FESTA: ${{ inputs.festa || 'true' }}
@@ -94,19 +100,26 @@ jobs:
 
       - name: vendor matsuri
         run: |
-          set -e
-          git clone --depth 1 https://github.com/umaai-project/umaai-matsuri.git vendor/matsuri 2>&1 | tee /tmp/vendor.txt
-          cd vendor/matsuri
-          git submodule update --init --depth 1 umaai_next 2>&1 | tee -a /tmp/vendor.txt || {
-            rm -rf umaai_next
-            git clone --depth 1 https://github.com/umaai-project/umaai-next.git umaai_next 2>&1 | tee -a /tmp/vendor.txt
+          set -euo pipefail
+          fetch_pin() {
+            url="$1"; dst="$2"; rev="$3"
+            rm -rf "$dst"
+            git init -q "$dst"
+            git -C "$dst" remote add origin "$url"
+            git -C "$dst" fetch -q --depth 1 origin "$rev"
+            git -C "$dst" checkout -q FETCH_HEAD
+            git -C "$dst" log -1 --format="pinned %H %s"
           }
-          ls crates | tee -a /tmp/vendor.txt
-          ls umaai_next/crates | tee -a /tmp/vendor.txt
+          {
+            fetch_pin https://github.com/umaai-project/umaai-matsuri.git vendor/matsuri "$MATSURI_REV"
+            fetch_pin https://github.com/umaai-project/umaai-next.git vendor/matsuri/umaai_next "$UMAI_NEXT_REV"
+            ls vendor/matsuri/crates
+            ls vendor/matsuri/umaai_next/crates
+          } 2>&1 | tee /tmp/vendor.txt
 
       - name: vendor gamedata
         run: |
-          set -e
+          set -euo pipefail
           rm -rf vendor/gamedata && mkdir -p vendor/gamedata
           for f in constants.json umaDB.json cardDB.json events.json text_data_dict.json manifest.json; do
             if [ -s "vendor/matsuri/data/$f" ]; then
@@ -196,34 +209,44 @@ jobs:
 
       - name: 总装后 cargo check
         run: |
-          set -o pipefail
           cd hachimi_ura_plugin
-          cargo check --color never --target aarch64-linux-android $FEATURE_FLAG 2>&1 | tee /tmp/check.txt | tail -40
+          set +e
+          cargo check --color never --target aarch64-linux-android $FEATURE_FLAG > /tmp/check.txt 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" != "0" ]; then grep -n -A15 '^error' /tmp/check.txt | head -200; fi
+          tail -40 /tmp/check.txt
+          exit $rc
 
       # ---------------------------------------------------------------- festa
-      - name: 拉取 3.28.16 合并线源码
+      - name: 读取 3.28.16 合并线本地快照
         if: env.FESTA == 'true'
-        continue-on-error: true
         run: |
-          curl -fsSL --retry 3 \
-            https://raw.githubusercontent.com/xf8410/uma-festa-so-build/main/hachimi_ura_plugin/src/lib.rs \
-            -o /tmp/festa_lib.rs 2>&1 | tee /tmp/festa.txt
-          ls -l /tmp/festa_lib.rs | tee -a /tmp/festa.txt
+          set -euo pipefail
+          # 上游 uma-festa-so-build 是私有库，匿名 curl 必定 404；旧写法 continue-on-error
+          # 把失败吞掉，产物缺 festa 仍绿且 MANIFEST 仍写 festa=true（真假绿）。
+          # 改用仓库内已跟踪的同源快照，拉取/移植/check 任一失败严格红（对齐 uma-so-next）。
+          test -s vendor/lib_3.28.16_reshooks.rs
+          cp vendor/lib_3.28.16_reshooks.rs /tmp/festa_lib.rs
+          ls -l /tmp/festa_lib.rs | tee /tmp/festa.txt
 
       - name: festa 移植（item 级 + 依赖闭包）
         if: env.FESTA == 'true'
-        continue-on-error: true
         run: |
-          set -o pipefail
+          set -euo pipefail
           python3 unified/port_festa.py --src /tmp/festa_lib.rs --apply 2>&1 | tee -a /tmp/festa.txt
 
       - name: festa 移植后 check
         if: env.FESTA == 'true'
-        continue-on-error: true
         run: |
           cd hachimi_ura_plugin
-          cargo check --color never --target aarch64-linux-android $FEATURE_FLAG > /tmp/check-festa.txt 2>&1 || true
+          set +e
+          cargo check --color never --target aarch64-linux-android $FEATURE_FLAG > /tmp/check-festa.txt 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" != "0" ]; then grep -n -A15 '^error' /tmp/check-festa.txt | head -200; fi
           tail -40 /tmp/check-festa.txt
+          exit $rc
 
       # ---------------------------------------------------------------- 门禁
       - name: 不闪退门禁（12 道）
@@ -248,9 +271,14 @@ jobs:
       # ---------------------------------------------------------------- 构建
       - name: cargo build (aarch64-linux-android, release)
         run: |
-          set -o pipefail
           cd hachimi_ura_plugin
-          cargo build --release --color never --target aarch64-linux-android $FEATURE_FLAG 2>&1 | tee /tmp/build.txt | tail -40
+          set +e
+          cargo build --release --color never --target aarch64-linux-android $FEATURE_FLAG > /tmp/build.txt 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" != "0" ]; then grep -n -A15 '^error' /tmp/build.txt | head -200; fi
+          tail -40 /tmp/build.txt
+          exit $rc
 
       - name: 产物自检
         run: |
@@ -360,4 +388,7 @@ jobs:
           git config user.email "ci-bot@users.noreply.github.com"
           git add -A unified/.logs
           git commit -m "ci: 失败自诊 ${GITHUB_SHA:0:8}" || echo "nothing to commit"
-          git push origin HEAD:refs/heads/main
+          case "$GITHUB_REF" in
+            refs/heads/*) git push origin "HEAD:$GITHUB_REF" ;;
+            *) echo "非分支触发（$GITHUB_REF），自诊日志不回推" ;;
+          esac
