@@ -31,7 +31,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 链清单
-        run: python3 unified/merge_chain.py --list > /tmp/01-list.txt 2>&1 || echo "LIST_FAILED" >> /tmp/01-list.txt
+        run: |
+          set +e
+          python3 unified/merge_chain.py --list > /tmp/01-list.txt 2>&1
+          rc=$?
+          echo "$rc" > /tmp/01-list.rc
+          if [ "$rc" -ne 0 ]; then echo "LIST_FAILED rc=$rc" >> /tmp/01-list.txt; echo "::warning::merge_chain --list 失败 rc=$rc（汇总提交后本 job 将红）"; fi
 
       - name: 总装（允许失败，记录真相）
         run: |
@@ -67,7 +72,12 @@ jobs:
           cat /tmp/06-patch42.txt
 
       - name: 孤儿模块
-        run: python3 unified/mod_attach.py --list-orphans > /tmp/03-orphans.txt 2>&1 || true
+        run: |
+          set +e
+          python3 unified/mod_attach.py --list-orphans > /tmp/03-orphans.txt 2>&1
+          rc=$?
+          echo "$rc" > /tmp/03-orphans.rc
+          if [ "$rc" -ne 0 ]; then echo "ORPHANS_FAILED rc=$rc" >> /tmp/03-orphans.txt; echo "::warning::mod_attach --list-orphans 失败 rc=$rc（汇总提交后本 job 将红）"; fi
 
       - name: 门禁
         run: |
@@ -136,4 +146,12 @@ jobs:
           # actions/checkout 在 push 事件下是 detached HEAD，直接 git push 会报
           # "You are not currently on a branch."，所以显式推到 main。
           git commit -m "diag: chain/gates/patch42 $SHA8" || echo "nothing to commit"
-          git push origin HEAD:refs/heads/main
+          # 回推触发分支（B 类整改：分支 diag 不得把日志推到 main）
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+          # 诊断日志已提交后，清单/清点失败如实红（不再假绿）
+          fail=0
+          for f in /tmp/01-list.rc /tmp/03-orphans.rc; do
+            rc=$(cat "$f" 2>/dev/null || echo missing)
+            if [ "$rc" != "0" ]; then echo "::error::diag 子项失败 $f rc=$rc"; fail=1; fi
+          done
+          exit $fail
